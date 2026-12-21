@@ -634,13 +634,17 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
 
 /// Available physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
 pub(crate) fn available_physical_ram() -> Option<u64> {
+    memory_status().map(|m| m.ullAvailPhys)
+}
+
+fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // SAFETY: plain data the call fills in.
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: a sized structure.
     let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
-    ok.then_some(m.ullAvailPhys)
+    ok.then_some(m)
 }
 
 /// The commit headroom on the host in bytes: the memory the system could
@@ -650,13 +654,7 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
 /// into the pagefile: free physical RAM alone says nothing about the
 /// commit charge already standing against it.
 pub(crate) fn available_commit_headroom() -> Option<u64> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: plain data the call fills in.
-    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: a sized structure.
-    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
-    ok.then_some(m.ullAvailPageFile)
+    memory_status().map(|m| m.ullAvailPageFile)
 }
 
 /// Optional card mirrors only. Adapted from dazacode's BOGDY #919
@@ -671,10 +669,10 @@ static SHADOW_RAM_LOW: AtomicBool = AtomicBool::new(false);
 /// Seed once at device creation, then share the idle sweep's sample
 /// (normally once a second). Keep sampling even without loose windows
 /// so the gate can reopen. A failed query leaves placement unrestricted.
-pub(crate) fn sample_shadow_ram(have_windows: bool) -> Option<u64> {
+fn sample_shadow_ram(have_windows: bool, sample: impl FnOnce() -> Option<u64>) -> Option<u64> {
     static FLOOR: OnceLock<u64> = OnceLock::new();
     let floor = *FLOOR.get_or_init(|| host_ram_floor_mb(std::env::var("BOGDY_HOST_RAM_FLOOR_MB").ok().as_deref()));
-    update_shadow_ram(&SHADOW_RAM_LOW, floor, have_windows, available_physical_ram)
+    update_shadow_ram(&SHADOW_RAM_LOW, floor, have_windows, sample)
 }
 
 fn update_shadow_ram(
@@ -792,7 +790,10 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::drivercache::start();
-    crate::shadow::let_go_idle();
+    // Share one snapshot across shadow eviction and every upload queue.
+    let memory = memory_status();
+    let idle_ms = crate::staging::idle_ms(memory.as_ref().map(|m| m.ullAvailPhys.min(m.ullAvailPageFile)));
+    crate::shadow::let_go_idle(|windows| sample_shadow_ram(windows, || memory.as_ref().map(|m| m.ullAvailPhys)));
     crate::heaps::trim_idle_card_spare();
     // V3.0 (T8): the memory core's second (nothing with `BOGDY_CORE_V3=0`).
     crate::core3::status::second();
@@ -812,8 +813,8 @@ fn sweep() {
     // Reused copy ranges (`BOGDY_COPY_SLAB_REUSE`, on by default on AMD only): nothing when off.
     crate::ownedslab::trim();
     let finished = finished();
-    crate::shadow::trim_uploads(finished, now);
-    crate::heapfeed::trim_uploads(finished, now);
+    crate::shadow::trim_uploads(finished, now, idle_ms);
+    crate::heapfeed::trim_uploads(finished, now, idle_ms);
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -3842,7 +3843,7 @@ fn host_for(usage: HostUse) -> Result<&'static Host, &'static str> {
     initialize_once(&HOST, || {
         let host = create()?;
         if usage == HostUse::Gameplay {
-            sample_shadow_ram(false);
+            sample_shadow_ram(false, available_physical_ram);
         }
         Ok(host)
     })

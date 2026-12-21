@@ -41,7 +41,7 @@ if ($Child) {
         $p | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { } -PassThru
     }
     $script = Join-Path $spec.root "scripts\$(if ($spec.mode -eq 'play') { 'PLAY_AMD.ps1' } else { 'PREPARE_AMD.ps1' })"
-    $arguments = @{ Executable = (Join-Path $spec.root 'victory-amd.exe'); GameDirectory = $spec.game; CacheDirectory = $spec.cache
+    $arguments = @{ Executable = (Join-Path $spec.root 'durkz-amd.exe'); GameDirectory = $spec.game; CacheDirectory = $spec.cache
         LogDirectory = $spec.logs; DataDirectory = $spec.data }
     # The launcher passes its texture profile to PLAY_AMD.ps1 as an argument too.
     if ($spec.mode -eq 'play' -and $spec.env.PSObject.Properties['VICTORY_TEXTURE_PROFILE']) { $arguments.TextureProfile = $spec.env.VICTORY_TEXTURE_PROFILE }
@@ -331,7 +331,7 @@ try {
             foreach ($name in 'ENV_AMD.ps1', 'PLAY_AMD.ps1', 'PREPARE_AMD.ps1', 'START_CHECKS_AMD.ps1', 'engine-switches.txt', 'default-settings.ini') {
                 Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $release 'scripts')
             }
-            New-Item -ItemType File (Join-Path $release 'victory-amd.exe'), (Join-Path $dir 'game\game_scarlett_master.exe') | Out-Null
+            New-Item -ItemType File (Join-Path $release 'durkz-amd.exe'), (Join-Path $dir 'game\game_scarlett_master.exe') | Out-Null
             foreach ($side in 'win', 'sh') {
                 New-Item -ItemType Directory -Force (Join-Path $dir "data-$side") | Out-Null
                 if ($s.ContainsKey('ini')) {

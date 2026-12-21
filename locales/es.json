@@ -5,7 +5,7 @@
     "es-ES"
   ],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Corrígelo una vez desde una PowerShell de administrador: victory-amd.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Corrígelo una vez desde una PowerShell de administrador: durkz-amd.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] El shader heap de NVIDIA está en los 512 MiB por defecto (puede provocar cierres Device Lost 0x887A0005).",
     "advisor.ram_below_rated": "[advisor] La RAM del equipo va a {0} MT/s (nominal {1} MT/s — XMP/EXPO parece desactivado en la BIOS).",
     "card.compiling": "Compilando pipelines",

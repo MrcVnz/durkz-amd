@@ -1,5 +1,5 @@
 [CmdletBinding()]
-# VIctory Bogdy V3.0: starts victory-amd.exe (the engine with VIctory Bogdy's AMD layer) for the
+# Durkz-AMD V3.0: starts durkz-amd.exe (the isolated engine build) for the
 # AMD launcher and by hand. It takes the launcher's arguments of the earlier betas; those that belonged
 # to the old engine are accepted and have no effect here (the F10 menu in the game holds the picture
 # options now, in its own settings file beside the saves).
@@ -69,12 +69,11 @@ function Get-BogdyExitExplanation([long]$Code) {
             'The Direct3D 12 files beside the program (the D3D12 folder, D3D12Core.dll) are missing or not the ones of this version. Extract the whole ZIP again, with its folders.' }
         22 { Get-BogdyText 'No hay ninguna tarjeta grafica que pueda crear un dispositivo Direct3D 12 (solo el adaptador de software de Windows, o un driver que no funciona). Instala el driver de tu tarjeta grafica desde la web de su fabricante.' `
             "No graphics card could make a Direct3D 12 device (only Windows' software adapter, or a driver that does not work). Install your graphics card's driver from its maker's site." }
-        23 { Get-BogdyText 'El ejecutable del juego (game_scarlett_master.exe) no es una version que esta version de VIctory Bogdy conozca, asi que el juego no puede arrancar. Usa la version del juego que admite esta version, o una version de VIctory Bogdy hecha para la tuya.' `
-            "The game's executable (game_scarlett_master.exe) is not a build this version of VIctory Bogdy knows, so the game cannot start. Use the game version this release supports, or a VIctory Bogdy release made for yours." }
+        23 { Get-BogdyText 'El ejecutable del juego (game_scarlett_master.exe) no es una version compatible con Durkz-AMD.' `
+            "The game's executable (game_scarlett_master.exe) is not a build supported by Durkz-AMD." }
         24 { Get-BogdyText 'La imagen del juego no pudo adaptarse al nuevo tamano o formato de la ventana (la cadena de intercambio fallo una y otra vez durante 10 segundos o mas), asi que el juego se cerro en vez de quedarse con la imagen congelada. Suele pasar al cambiar de resolucion, de monitor o de modo HDR: vuelve a abrir el juego; si se repite, actualiza el driver de la tarjeta grafica.' `
             "The game's picture could not follow the window's new size or format (the swap chain failed again and again for 10 seconds or more), so the game closed instead of staying on a frozen picture. It usually follows a change of resolution, monitor or HDR mode: start the game again; if it happens again, update your graphics card's driver." }
-        25 { Get-BogdyText 'VICTORY BOGDY ES SOLO AMD. Si quieres jugar con NVIDIA, prueba nuestro port VIctory Suspect en nuestra web: https://git.victorybogdy.com/victory-bogdy/victory-suspect' `
-            'VICTORY BOGDY IS AMD ONLY. If you want to play on NVIDIA, try our VIctory Suspect port on our website: https://git.victorybogdy.com/victory-bogdy/victory-suspect' }
+        25 { Get-BogdyText 'DURKZ-AMD ES SOLO PARA AMD RADEON.' 'DURKZ-AMD SUPPORTS AMD RADEON ONLY.' }
         default { $null }
     }
 }
@@ -117,8 +116,8 @@ function Get-BogdyRunNotices([string]$Log, [int]$HeadBytes = 512KB, [int]$TailBy
 $block = if (Get-Command Get-BogdyThisPowerShellBlock -ErrorAction Ignore) { Get-BogdyThisPowerShellBlock }
 if ($block) { Write-BogdyStartBlock $block; exit $BogdyPowerShellExitCode }
 
-if ([string]::IsNullOrWhiteSpace($Executable)) { $Executable = Join-Path $root 'victory-amd.exe' }
-if (!(Test-Path -LiteralPath $Executable -PathType Leaf)) { throw "victory-amd.exe not found: $Executable" }
+if ([string]::IsNullOrWhiteSpace($Executable)) { $Executable = Join-Path $root 'durkz-amd.exe' }
+if (!(Test-Path -LiteralPath $Executable -PathType Leaf)) { throw "durkz-amd.exe not found: $Executable" }
 $block = if (Get-Command Get-BogdyThisCpuBlock -ErrorAction Ignore) { Get-BogdyThisCpuBlock $Executable }
 if ($block) { Write-BogdyStartBlock $block; exit $BogdyCpuExitCode }
 # V2.1: the program's own files (fsr\, D3D12\D3D12Core.dll, SDL3.dll) and the Visual C++ runtime: fetched from their makers
@@ -128,23 +127,15 @@ if (Test-Path -LiteralPath $depsCheck -PathType Leaf) {
     & $depsCheck -Root $root
     if ($LASTEXITCODE -ne 0) { throw 'Missing files / Faltan archivos: see the messages above / mira los mensajes de arriba.' }
 }
-if ([string]::IsNullOrWhiteSpace($GameDirectory)) { $GameDirectory = $env:VICTORY_GAME_DIR }
-if ([string]::IsNullOrWhiteSpace($GameDirectory)) {
-    # The folder the launcher already knows (its wizard saved it), so a direct start does not ask again.
-    $launcherConfig = Join-Path $env:LOCALAPPDATA 'VIctoryBogdy\launcher\config.json'
-    if (Test-Path -LiteralPath $launcherConfig -PathType Leaf) {
-        try { $saved = (Get-Content -LiteralPath $launcherConfig -Raw | ConvertFrom-Json).game_dir } catch { $saved = $null }
-        if ($saved -and (Test-Path -LiteralPath (Join-Path $saved 'game_scarlett_master.exe') -PathType Leaf)) { $GameDirectory = $saved }
-    }
-}
+$GameDirectory = Resolve-DurkzGameDirectory $GameDirectory
 if ([string]::IsNullOrWhiteSpace($GameDirectory)) { $GameDirectory = Read-Host 'Folder containing your authorized local game installation' }
 $title = Join-Path (Get-Item -LiteralPath $GameDirectory -ErrorAction Stop).FullName 'game_scarlett_master.exe'
 if (!(Test-Path -LiteralPath $title -PathType Leaf)) { throw "game_scarlett_master.exe is not in $GameDirectory" }
-foreach ($running in 'victory-amd','game_scarlett_master') {
+foreach ($running in 'durkz-amd','victory-amd','game_scarlett_master') {
     if (Get-Process $running -ErrorAction SilentlyContinue) { throw 'The game is already running.' }
 }
 
-$home_ = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'VIctoryBogdy'
+$home_ = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DurkzAMD'
 if ([string]::IsNullOrWhiteSpace($LogDirectory)) { $LogDirectory = Join-Path $home_ 'amd-preload-v1\logs' }
 # Without -CacheDirectory (the .cmd files), the folder chosen in the launcher.
 if ([string]::IsNullOrWhiteSpace($CacheDirectory)) {
@@ -350,7 +341,7 @@ function Show-BogdyOtherCardMemory {
         foreach ($r in $rows) {
             if ($r.Card -ne $card -or $r.Bytes -le 0 -or -not $names.ContainsKey($r.Pid)) { continue }
             $n = $names[$r.Pid]
-            if ($n -in 'dwm', 'csrss', 'System', 'Idle', 'victory-amd', 'game_scarlett_master') { continue }
+            if ($n -in 'dwm', 'csrss', 'System', 'Idle', 'durkz-amd', 'victory-amd', 'game_scarlett_master') { continue }
             $byName[$n] = $(if ($byName.ContainsKey($n)) { $byName[$n] } else { 0 }) + $r.Bytes
         }
         $totalMB = [Math]::Round((($byName.Values | Measure-Object -Sum).Sum) / 1MB)

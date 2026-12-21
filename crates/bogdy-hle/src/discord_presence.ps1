@@ -95,7 +95,7 @@ function New-PresenceActivity([bool]$Artwork, [bool]$Button = $true) {
     $activity = [ordered]@{
         type=0
         details='JUGANDO EN PC - BY BOGDY 6 PC EDITION'
-        state='VIctory Bogdy V3.0'
+        state='Durkz-AMD V3.0'
         timestamps=@{start=$script:started}
         instance=$false
     }
@@ -163,7 +163,7 @@ try {
     $null=$script:runtime.Handle # Pin this process identity; do not attach to a reused PID.
 } catch { exit 0 }
 if (!$StatusFile) {
-    $StatusFile=Join-Path $env:LOCALAPPDATA "VIctoryBogdy/presence/status-$RuntimePid.json"
+    $StatusFile=Join-Path $env:LOCALAPPDATA "DurkzAMD/presence/status-$RuntimePid.json"
 }
 $script:StatusFile=$StatusFile
 $script:clock=[Diagnostics.Stopwatch]::StartNew()

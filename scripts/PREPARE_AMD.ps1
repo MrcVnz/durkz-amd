@@ -1,5 +1,5 @@
 [CmdletBinding()]
-# VIctory Bogdy V2.6: makes, without the game, every shader translation and pipeline the game
+# Durkz-AMD: prepares shader translations and pipelines without starting the game
 # made in earlier starts (the list in <cache>\pipelines), so that the next start finds them all in its
 # caches: the translations (<cache>\shaders), the pipelines' blobs (<cache>\pipelines\blobs) and the
 # AMD driver's own shader cache. Same folders and BOGDY_ switches as PLAY_AMD.ps1 (ENV_AMD.ps1; a different
@@ -38,8 +38,8 @@ if ($env:VICTORY_MIXED_SCRIPTS_OK -ne '1') {
 }
 $block = if (Get-Command Get-BogdyThisPowerShellBlock -ErrorAction Ignore) { Get-BogdyThisPowerShellBlock }
 if ($block) { Write-BogdyStartBlock $block; exit $BogdyPowerShellExitCode }
-if ([string]::IsNullOrWhiteSpace($Executable)) { $Executable = Join-Path $root 'victory-amd.exe' }
-if (!(Test-Path -LiteralPath $Executable -PathType Leaf)) { throw "victory-amd.exe not found: $Executable" }
+if ([string]::IsNullOrWhiteSpace($Executable)) { $Executable = Join-Path $root 'durkz-amd.exe' }
+if (!(Test-Path -LiteralPath $Executable -PathType Leaf)) { throw "durkz-amd.exe not found: $Executable" }
 $block = if (Get-Command Get-BogdyThisCpuBlock -ErrorAction Ignore) { Get-BogdyThisCpuBlock $Executable }
 if ($block) { Write-BogdyStartBlock $block; exit $BogdyCpuExitCode }
 # V2.1: the program's own files (fsr\, D3D12\D3D12Core.dll, SDL3.dll) and the Visual C++ runtime: fetched from their makers
@@ -49,10 +49,10 @@ if (Test-Path -LiteralPath $depsCheck -PathType Leaf) {
     & $depsCheck -Root $root
     if ($LASTEXITCODE -ne 0) { throw 'Missing files / Faltan archivos: see the messages above / mira los mensajes de arriba.' }
 }
-foreach ($running in 'victory-amd','game_scarlett_master') {
+foreach ($running in 'durkz-amd','victory-amd','game_scarlett_master') {
     if (Get-Process $running -ErrorAction SilentlyContinue) { throw 'The game is running: prepare before starting it.' }
 }
-$home_ = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'VIctoryBogdy'
+$home_ = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DurkzAMD'
 # Without -CacheDirectory (the .cmd files), the folder chosen in the launcher.
 if ([string]::IsNullOrWhiteSpace($CacheDirectory)) {
     $note = Join-Path $home_ 'launcher-cache-dir.txt'
@@ -65,11 +65,7 @@ if ([string]::IsNullOrWhiteSpace($CacheDirectory)) { $CacheDirectory = Join-Path
 if ([string]::IsNullOrWhiteSpace($LogDirectory)) { $LogDirectory = Join-Path $home_ 'amd-preload-v1\logs' }
 $list = Join-Path $CacheDirectory 'pipelines\created-pipelines.bin'
 # V2.2: the engine scans the title's shaders itself, so no list is needed first.
-$gameDir = $null
-$launcherConfig = Join-Path $home_ 'launcher\config.json'
-if (Test-Path -LiteralPath $launcherConfig -PathType Leaf) { try { $gameDir = (Get-Content -LiteralPath $launcherConfig -Raw | ConvertFrom-Json).game_dir } catch { $gameDir = $null } }
-if ($env:VICTORY_GAME_DIR) { $gameDir = $env:VICTORY_GAME_DIR }
-if ($GameDirectory) { $gameDir = $GameDirectory }
+$gameDir = Resolve-DurkzGameDirectory $GameDirectory
 if (!$gameDir -or !(Test-Path -LiteralPath (Join-Path $gameDir 'game_scarlett_master.exe') -PathType Leaf)) {
     throw 'PREPARE requires a valid game folder / Selecciona la carpeta del juego en el launcher.'
 }

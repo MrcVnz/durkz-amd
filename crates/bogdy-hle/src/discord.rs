@@ -183,8 +183,9 @@ mod release_name_tests {
         let play = include_str!("../../../scripts/PLAY_AMD.ps1");
         let release = play
             .lines()
-            .find_map(|l| l.split_once("VIctory Bogdy ")?.1.split(':').next())
+            .find_map(|line| line.strip_prefix("# Durkz-AMD V")?.split_once(':').map(|(v, _)| v))
             .expect("PLAY_AMD.ps1 names its release");
-        assert!(include_str!("discord_presence.ps1").contains(&format!("state='VIctory Bogdy {release}'")));
+        assert!(release.contains('.') && release.split('.').all(|part| part.parse::<u32>().is_ok()));
+        assert!(include_str!("discord_presence.ps1").contains(&format!("state='Durkz-AMD V{release}'")));
     }
 }

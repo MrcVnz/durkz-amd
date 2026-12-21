@@ -2945,7 +2945,7 @@ fn progress_panel(made: u64, of: u64, hold: bool, pressure: Option<Pressure>) ->
         rows: vec![
             Row {
                 band: Band::Title,
-                spans: vec![span(0, "VIctory Bogdy", Tone::Brand), span(COLUMNS - 8, "BY BOGDY", Tone::Sunset)],
+                spans: vec![span(0, "Durkz-AMD", Tone::Brand), span(COLUMNS - 8, "BY DURKZ", Tone::Sunset)],
             },
             plain(Vec::new()),
             plain(vec![

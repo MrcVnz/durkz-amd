@@ -1,6 +1,6 @@
 Microsoft Visual C++ Redistributable (x64)
 
-victory-amd.exe needs the Microsoft Visual C++ 2015-2022 runtime (vcruntime140.dll, vcruntime140_1.dll,
+durkz-amd.exe needs the Microsoft Visual C++ 2015-2022 runtime (vcruntime140.dll, vcruntime140_1.dll,
 msvcp140.dll). This package does not include it. Install it from Microsoft:
 
   winget install --id Microsoft.VCRedist.2015+.x64

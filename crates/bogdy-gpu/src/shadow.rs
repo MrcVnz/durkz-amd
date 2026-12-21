@@ -2095,12 +2095,12 @@ pub(crate) fn window_use() -> [u64; 7] {
 ///
 /// The next read of that memory makes a new copy and copies the window
 /// again. Called before a submission starts, by the thread that submits.
-pub(crate) fn let_go_idle() {
+pub(crate) fn let_go_idle(sample: impl FnOnce(bool) -> Option<u64>) {
     const IDLE_FRAMES: u64 = 4;
     let_go_idle_with(
         &LOOSE,
         &CARDED,
-        crate::host::sample_shadow_ram,
+        sample,
         |s, idle_ms| {
             // A window of memory the GPU owns holds its bytes alone: kept.
             !s.owned && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
@@ -4637,9 +4637,9 @@ static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
     staging: crate::staging::Staging::new("upload memory of buffer objects and taken buffers", crate::bufobj::upload_memory),
 });
 
-pub(crate) fn trim_uploads(finished: u64, now: u64) {
+pub(crate) fn trim_uploads(finished: u64, now: u64, idle_ms: u64) {
     let released = match OWNED_SENDS.try_lock() {
-        Ok(mut sends) => sends.staging.trim(finished, now),
+        Ok(mut sends) => sends.staging.trim(finished, now, idle_ms),
         Err(_) => return,
     };
     if !released.is_empty() {

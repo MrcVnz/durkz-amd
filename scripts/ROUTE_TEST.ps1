@@ -1,7 +1,7 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-VIctory Bogdy V2.8: repeatable test route. Every run of a scene starts from the same save, with no crowds or
+Durkz-AMD: repeatable test route. Every run of a scene starts from the same save, with no crowds or
 traffic, plays the same recorded pad route timed from the world's first tick, and leaves its log, frame CSV and
 marks in a folder Comparar-V28.ps1 / FRAME_STATS.ps1 read. Opt-in tool: nothing here runs in normal play.
 
@@ -62,7 +62,7 @@ param(
     [Parameter(ParameterSetName = 'Run')][Parameter(ParameterSetName = 'Record')][string]$EnvFile,
     [Parameter(Mandatory, ParameterSetName = 'Record')][switch]$Record,
     [Parameter(Mandatory, ParameterSetName = 'Freeze')][switch]$Freeze,
-    [Parameter(ParameterSetName = 'Freeze')][string]$FromData = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'VIctoryBogdy\data'),
+    [Parameter(ParameterSetName = 'Freeze')][string]$FromData = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DurkzAMD\data'),
     [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
@@ -211,7 +211,7 @@ foreach ($s in $scenes) { if ($s -notmatch '^[A-Za-z0-9._-]+$') { throw "Bad sce
 if ($Freeze) {
     if ($scenes.Count -ne 1) { throw '-Freeze makes one scene at a time' }
     if (-not (Test-Path -LiteralPath $FromData -PathType Container)) { throw "No data folder to freeze: $FromData" }
-    foreach ($running in 'victory-amd', 'game_scarlett_master') { if (Get-Process $running -ErrorAction SilentlyContinue) { throw 'Close the game first (its data folder must not change while it is copied).' } }
+    foreach ($running in 'durkz-amd', 'victory-amd', 'game_scarlett_master') { if (Get-Process $running -ErrorAction SilentlyContinue) { throw 'Close the game first (its data folder must not change while it is copied).' } }
     $dest = Join-Path $Pack "$($scenes[0])\data"
     if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
     New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
@@ -245,7 +245,7 @@ function Set-RunEnvironment([hashtable]$Values) {
 }
 
 function Stop-Game {
-    foreach ($name in 'victory-amd', 'game_scarlett_master') {
+    foreach ($name in 'durkz-amd', 'victory-amd', 'game_scarlett_master') {
         Get-Process $name -ErrorAction SilentlyContinue | ForEach-Object { try { $_.Kill($true) } catch { } }
     }
 }

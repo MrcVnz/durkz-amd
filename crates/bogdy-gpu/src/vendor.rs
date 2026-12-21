@@ -245,16 +245,14 @@ pub fn is_amd() -> bool {
     card_vendor() == Some(AMD)
 }
 
-/// V2.8: VIctory Bogdy runs on AMD cards only. Shown (log, dialog, start
-/// scripts) when the PC has no usable AMD card; Spanish first, then English.
-pub const AMD_ONLY_TEXT: &str = "VICTORY BOGDY ES SOLO AMD. Si quieres jugar con NVIDIA, prueba nuestro port \
-     VIctory Suspect en nuestra web: https://git.victorybogdy.com/victory-bogdy/victory-suspect\n\
-     VICTORY BOGDY IS AMD ONLY. If you want to play on NVIDIA, try our VIctory Suspect port on our website: \
-     https://git.victorybogdy.com/victory-bogdy/victory-suspect";
+/// Durkz-AMD runs on AMD cards only. Shown (log, dialog, start scripts)
+/// when the PC has no usable AMD card; Spanish first, then English.
+pub const AMD_ONLY_TEXT: &str = "DURKZ-AMD ES SOLO PARA AMD RADEON.\n\
+     DURKZ-AMD SUPPORTS AMD RADEON ONLY.";
 
 /// V2.8: why an NVIDIA feature (DLSS upscaling or frame generation) is not
 /// offered, in the menu and the log: never, on any card.
-pub const AMD_ONLY_REASON: &str = "VIctory Bogdy is AMD only";
+pub const AMD_ONLY_REASON: &str = "Durkz-AMD supports AMD Radeon only";
 
 /// V2.8: [`AMD_ONLY_TEXT`] in a dialog the player sees, before any window of
 /// the game exists (`apps/bogdy`, when the start ends with
@@ -268,7 +266,7 @@ pub fn show_amd_only_dialog() {
     }
     let text = HSTRING::from(AMD_ONLY_TEXT.replace('\n', "\n\n"));
     // SAFETY: a plain modal message box with no owner window.
-    unsafe { MessageBoxW(None, &text, w!("VIctory Bogdy"), MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND) };
+    unsafe { MessageBoxW(None, &text, w!("Durkz-AMD"), MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND) };
 }
 
 /// V2.8: whether the layer may make its device on a card of `vendor` (the
@@ -506,8 +504,8 @@ mod tests {
         assert_eq!(amd_verdict([(INTEL, false)]), Some(false));
         assert_eq!(amd_verdict([(NVIDIA, false), (INTEL, false), (0x1414, true)]), Some(false));
         assert!(allowed(AMD) && !allowed(NVIDIA) && !allowed(INTEL) && !allowed(0));
-        assert!(AMD_ONLY_TEXT.starts_with("VICTORY BOGDY ES SOLO AMD"));
-        assert!(AMD_ONLY_TEXT.contains("VICTORY BOGDY IS AMD ONLY"));
+        assert!(AMD_ONLY_TEXT.starts_with("DURKZ-AMD ES SOLO PARA AMD RADEON"));
+        assert!(AMD_ONLY_TEXT.contains("DURKZ-AMD SUPPORTS AMD RADEON ONLY"));
     }
 
     /// An AMD PC whose Radeon has no working driver (Code 43, a remote session

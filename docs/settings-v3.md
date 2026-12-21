@@ -11,7 +11,7 @@ Status: V3.0 (topic T5). Engine, launcher and Bogdy Menu all follow this contrac
 | `effective.json` | engine (start and after every change) | launcher, Bogdy Menu | the value in use, where it comes from, lock |
 | `settings.request` | launcher (game open) | engine (consumes and deletes it) | `key = value` lines to apply now |
 
-Windows: `%LOCALAPPDATA%\VIctoryBogdy\data\7952987A\`. Linux: the same folder below the
+Windows: `%LOCALAPPDATA%\DurkzAMD\data\7952987A\`. Linux: the same folder below the
 launcher's private folder (`storage::title_dir`), whatever `BOGDY_DATA_DIR` points to. Only plain
 files are used (no named pipes), so the channel is identical on Windows, Wine/Proton and Linux.
 
@@ -102,7 +102,7 @@ Gone: `VICTORY_F10_START`, `BOGDY_FRAME_GENERATOR_START`, `BOGDY_*_DEFAULT`, the
 mode locks. `BOGDY_SETTINGS_SINGLE_SOURCE=0` restores the V2.8 rule (variables fix rows) for a
 comparison run.
 
-## Engine exports (bogdy.exe / victory-amd.exe, looked up with GetProcAddress)
+## Engine exports (durkz-amd.exe, looked up with GetProcAddress)
 
 ```c
 uint32_t bogdy_setting_schema(char *buf, uint32_t cap);                 /* schema JSON */

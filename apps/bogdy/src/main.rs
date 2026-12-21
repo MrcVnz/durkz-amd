@@ -148,9 +148,9 @@ static BUILD_ID: &str = concat!("BOGDY-BUILD-ID:", env!("BOGDY_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
-    name = "bogdy",
+    name = "durkz-amd",
     version,
-    about = "VIctory Bogdy — Run an Xbox Series title natively on Windows"
+    about = "Durkz-AMD: run an Xbox Series title on Windows"
 )]
 struct Cli {
     #[command(subcommand)]

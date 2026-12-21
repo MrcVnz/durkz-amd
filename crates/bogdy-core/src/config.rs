@@ -50,7 +50,7 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
 
 /// `<name>` beside the running executable when that folder already exists
 /// (a portable install keeps `data` and `cache` there), else
-/// `%LOCALAPPDATA%/bogdy/<name>` (elsewhere the XDG or home cache).
+/// `%LOCALAPPDATA%/DurkzAMD/{data,bogdy-cache}` or the XDG/home cache.
 fn default_dir(name: &str) -> Result<PathBuf> {
     let exe = std::env::current_exe().ok();
     if let Some(dir) = exe
@@ -66,12 +66,15 @@ fn default_dir(name: &str) -> Result<PathBuf> {
 fn default_dir_from(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf> {
     // An empty base would put user data in the current working directory.
     let var = |key| var(key).filter(|value| !value.is_empty());
-    let base = var("LOCALAPPDATA")
-        .or_else(|| var("XDG_CACHE_HOME"))
+    if let Some(local) = var("LOCALAPPDATA") {
+        let folder = if name == "cache" { "bogdy-cache" } else { name };
+        return Ok(PathBuf::from(local).join("DurkzAMD").join(folder));
+    }
+    let base = var("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .context("cannot determine a user directory; set BOGDY_CACHE_DIR and BOGDY_DATA_DIR")?;
-    Ok(base.join("bogdy").join(name))
+    Ok(base.join("durkz-amd").join(name))
 }
 
 /// `<dir>/<name>` when it is an existing folder outside the source tree.
@@ -105,17 +108,17 @@ mod tests {
         ];
         assert_eq!(
             dir(&all).unwrap(),
-            Path::new("/local").join("bogdy").join("cache")
+            Path::new("/local").join("DurkzAMD").join("bogdy-cache")
         );
         assert_eq!(
             dir(&all[..2]).unwrap(),
-            Path::new("/xdg").join("bogdy").join("cache")
+            Path::new("/xdg").join("durkz-amd").join("cache")
         );
         assert_eq!(
             dir(&all[..1]).unwrap(),
             Path::new("/home/u")
                 .join(".cache")
-                .join("bogdy")
+                .join("durkz-amd")
                 .join("cache")
         );
         assert_eq!(dir(&[]), None);
@@ -134,7 +137,7 @@ mod tests {
             .unwrap(),
             Path::new("/home/u")
                 .join(".cache")
-                .join("bogdy")
+                .join("durkz-amd")
                 .join("cache")
         );
         assert_eq!(dir(&[("XDG_CACHE_HOME", "")]), None);

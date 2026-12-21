@@ -6,11 +6,33 @@
 # - 31: a 32-bit PowerShell on a 64-bit Windows (issue #139).
 # - 32 (V2.8, issue #208): start scripts of different versions in one folder (PLAY_AMD.ps1/PREPARE_AMD.ps1/ENV_AMD.ps1).
 # - 0xC000001D (STATUS_ILLEGAL_INSTRUCTION, -1073741795): a processor without x86-64-v3. It is the code V2.6.0's
-#   victory-amd.exe ended with on such a processor, the one the launcher (2.0.0 and 2.1.0) already names as a processor
+#   durkz-amd.exe ended with on such a processor, the one the launcher names as a processor
 #   that lacks an instruction; a new number would turn that into its generic "ended with an error".
 # The launcher keeps only the script's stderr (its console closes with the start): each block goes there too.
 Set-StrictMode -Version Latest
 # VICTORY-SCRIPT-SET: 2.8.0
+
+# Read only the installation path. Saves, settings and caches belong to this runner.
+function Resolve-DurkzGameDirectory([string]$GameDirectory) {
+    if (![string]::IsNullOrWhiteSpace($GameDirectory)) { return $GameDirectory }
+    if (![string]::IsNullOrWhiteSpace($env:VICTORY_GAME_DIR)) { return $env:VICTORY_GAME_DIR }
+    $sources = [ordered]@{
+        'DurkzAMD\launcher\config.json' = 'game_dir'
+        'VIctoryBogdy\launcher\config.json' = 'game_dir'
+        'AmericasLauncher\config.json' = 'GameFolder'
+    }
+    foreach ($source in $sources.GetEnumerator()) {
+        $config = Join-Path $env:LOCALAPPDATA $source.Key
+        try {
+            $settings = Get-Content -LiteralPath $config -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            $path = $settings.($source.Value)
+            if ($path -is [string] -and ![string]::IsNullOrWhiteSpace($path) -and
+                (Test-Path -LiteralPath (Join-Path $path 'game_scarlett_master.exe') -PathType Leaf -ErrorAction Stop)) {
+                return $path
+            }
+        } catch { continue }
+    }
+}
 
 $script:BogdyPowerShellExitCode = 31
 $script:BogdyCpuExitCode = -1073741795
@@ -42,7 +64,7 @@ function Get-BogdyThisPowerShellBlock {
     Get-BogdyPowerShellBlock ([Environment]::Is64BitProcess) ([Environment]::Is64BitOperatingSystem) $pwsh64
 }
 
-# R11: victory-amd.exe is built for x86-64-v3 (AVX2, BMI1/2, FMA, LZCNT...). On a processor without them it closes at
+# R11: durkz-amd.exe is built for x86-64-v3 (AVX2, BMI1/2, FMA, LZCNT...). On a processor without them it closes at
 # once with nothing in any log. Only said when .NET can tell (an older PowerShell: nothing), only for a build that
 # carries the marker BUILD_AMD.ps1's x86-64-v3 builds embed (a custom generic build starts as before), and never with
 # VICTORY_SKIP_CPU_CHECK=1.
@@ -62,8 +84,8 @@ function Test-BogdyCpuMarker([string]$Path) {
 function Get-BogdyCpuBlock([string[]]$Missing, [bool]$Marked) {
     if (@($Missing).Count -eq 0 -or -not $Marked) { return $null }
     $list = @($Missing) -join ', '
-    Get-BogdyText "Este procesador no tiene instrucciones que victory-amd.exe necesita (faltan: $list). El programa esta hecho para x86-64-v3 (AVX2, BMI1/2, FMA) y se cerraria nada mas empezar sin dejar ningun registro. Hace falta un procesador con AVX2: AMD Ryzen, o Intel Core de 4.a generacion (Haswell) o posterior; muchos Pentium y Celeron no las tienen. Si sabes que tu procesador si las tiene (esta comprobacion se equivoca), define VICTORY_SKIP_CPU_CHECK=1 y vuelve a abrir el juego." `
-        "This processor lacks instructions victory-amd.exe needs (missing: $list). The program is built for x86-64-v3 (AVX2, BMI1/2, FMA) and would close at the very start without any log. A processor with AVX2 is needed: AMD Ryzen, or Intel Core 4th generation (Haswell) or newer; many Pentium and Celeron chips lack them. If you know your processor has them (this check is wrong), set VICTORY_SKIP_CPU_CHECK=1 and start the game again."
+    Get-BogdyText "Este procesador no tiene instrucciones que durkz-amd.exe necesita (faltan: $list). El programa esta hecho para x86-64-v3 (AVX2, BMI1/2, FMA) y se cerraria nada mas empezar sin dejar ningun registro. Hace falta un procesador con AVX2: AMD Ryzen, o Intel Core de 4.a generacion (Haswell) o posterior; muchos Pentium y Celeron no las tienen. Si sabes que tu procesador si las tiene (esta comprobacion se equivoca), define VICTORY_SKIP_CPU_CHECK=1 y vuelve a abrir el juego." `
+        "This processor lacks instructions durkz-amd.exe needs (missing: $list). The program is built for x86-64-v3 (AVX2, BMI1/2, FMA) and would close at the very start without any log. A processor with AVX2 is needed: AMD Ryzen, or Intel Core 4th generation (Haswell) or newer; many Pentium and Celeron chips lack them. If you know your processor has them (this check is wrong), set VICTORY_SKIP_CPU_CHECK=1 and start the game again."
 }
 # The block for this processor and $Executable, or $null. The executable is read only when something is missing.
 function Get-BogdyThisCpuBlock([string]$Executable) {

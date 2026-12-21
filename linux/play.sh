@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VIctory Bogdy on Linux: starts victory-amd.exe under Proton (umu-launcher) with the environment of
+# Durkz-AMD on Linux: starts durkz-amd.exe under Proton (umu-launcher) with the environment of
 # scripts/PLAY_AMD.ps1 / PREPARE_AMD.ps1 (env_amd.sh). See linux/README.md.
 set -euo pipefail
 here=$(dirname -- "${BASH_SOURCE[0]}")
@@ -18,7 +18,7 @@ if [[ "${VICTORY_MIXED_SCRIPTS_OK:-}" != 1 ]]; then
         [[ "$set_of" == 2.8.0 ]] || mixed+=" $name (${set_of:-older than 2.8.0})"
     done
     if [[ -n "$mixed" ]]; then
-        printf 'VIctory Bogdy: mixed install: play.sh is 2.8.0, different:%s. Reinstall this version (extract the whole archive into an empty folder).\n' "$mixed" >&2
+        printf 'Durkz-AMD: mixed install: play.sh is 2.8.0, different:%s. Reinstall this version (extract the whole archive into an empty folder).\n' "$mixed" >&2
         exit 32
     fi
 fi
@@ -63,7 +63,7 @@ done
 # V2.7 (common.sh, as scripts/START_CHECKS_AMD.ps1): a processor without x86-64-v3, said plainly (code 30).
 cpu_block=$(cpu_block_text "$exe")
 if [[ -n $cpu_block ]]; then
-    if ((print_env)); then printf 'Missing: %s\n' "$cpu_block" >&2; else printf 'VIctory Bogdy: %s\n' "$cpu_block" >&2; exit 30; fi
+    if ((print_env)); then printf 'Missing: %s\n' "$cpu_block" >&2; else printf 'Durkz-AMD: %s\n' "$cpu_block" >&2; exit 30; fi
 fi
 [[ -d $bin/shader-replace-amd && -d $bin/shader-replace ]] || missing "shader-replace folders beside $exe"
 
@@ -86,7 +86,7 @@ else
     missing 'umu-run (install umu-launcher)'
 fi
 have_compiler || missing 'the Microsoft shader compiler: run  bash linux/setup.sh --install-compiler'
-if ((!print_env)) && command -v pgrep >/dev/null 2>&1 && pgrep -f 'victory-amd\.exe' >/dev/null; then
+if ((!print_env)) && command -v pgrep >/dev/null 2>&1 && { pgrep -f 'durkz-amd\.exe' >/dev/null || pgrep -f 'victory-amd\.exe' >/dev/null; }; then
     die 'The game is already running.'
 fi
 
@@ -141,16 +141,16 @@ fi
 
 # Reports Windows 11 to this program alone, once per prefix (Mhyster/vodka-linux-amd: AMD's FSR frame
 # generation needs it). VICTORY_LINUX_WIN11=0 leaves the prefix alone.
-if [[ $BOGDY_CARD_VENDOR_IS == AMD && ${VICTORY_LINUX_WIN11:-1} != 0 && ! -e $prefix/victory-win11 ]]; then
-    if umu-run reg add 'HKCU\Software\Wine\AppDefaults\victory-amd.exe' /v Version /t REG_SZ /d win11 /f >/dev/null 2>&1; then
-        : > "$prefix/victory-win11"
+if [[ $BOGDY_CARD_VENDOR_IS == AMD && ${VICTORY_LINUX_WIN11:-1} != 0 && ! -e $prefix/durkz-win11 ]]; then
+    if umu-run reg add 'HKCU\Software\Wine\AppDefaults\durkz-amd.exe' /v Version /t REG_SZ /d win11 /f >/dev/null 2>&1; then
+        : > "$prefix/durkz-win11"
     else
-        printf 'Windows 11 could not be set for victory-amd.exe (FSR frame generation may stay off).\n' >&2
+        printf 'Windows 11 could not be set for durkz-amd.exe (FSR frame generation may stay off).\n' >&2
     fi
 fi
 
 if [[ $mode == play && ${BOGDY_CARD_VENDOR_IS-} == AMD ]]; then warn_other_vram || true; fi
-printf 'VIctory Bogdy (Linux, experimental): %s\nLog: %s\n' "$mode" "$log"
+printf 'Durkz-AMD (Linux, experimental): %s\nLog: %s\n' "$mode" "$log"
 if [[ $mode == prepare ]]; then printf 'Preparing shaders and pipelines into %s (log: %s)\n' "$cache" "$log"; fi
 printf 'The first start makes every pipeline before the game takes input: wait for the count at the top to finish.\n'
 cd -- "$root"

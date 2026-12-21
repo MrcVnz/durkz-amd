@@ -465,7 +465,7 @@ function Set-BogdyEngineEnvironment {
     .SYNOPSIS
         Sets this start's BOGDY_ environment, the same for PLAY_AMD.ps1 and PREPARE_AMD.ps1.
     .PARAMETER Root
-        The release folder (victory-amd.exe, fsr\).
+        The release folder (durkz-amd.exe, fsr\).
     .PARAMETER Cache
         BOGDY_CACHE_DIR.
     .PARAMETER Data

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VIctory Bogdy on Linux: checks what play.sh needs, and fetches Microsoft's shader compiler on request.
+# Durkz-AMD on Linux: checks what play.sh needs and fetches Microsoft's shader compiler on request.
 set -euo pipefail
 # shellcheck source=linux/common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
@@ -7,7 +7,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 usage() {
     printf 'Usage: bash linux/setup.sh [--check | --install-compiler]\n'
     printf 'Only --install-compiler downloads: D3DCompiler_47 from the Microsoft Windows SDK (its licence terms\n'
-    printf 'apply), checked by SHA-256, put beside victory-amd.exe.\n'
+    printf 'apply), checked by SHA-256, put beside durkz-amd.exe.\n'
 }
 [[ $# -le 1 ]] || die 'One option at a time.'
 case ${1:---check} in

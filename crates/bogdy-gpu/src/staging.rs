@@ -43,9 +43,26 @@ fn parse_idle_ms(raw: Option<&str>) -> u64 {
     raw.and_then(|v| v.trim().parse::<u64>().ok()).map_or(IDLE_MS, |ms| ms.clamp(1_000, 600_000))
 }
 
-fn idle_ms() -> u64 {
-    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MS.get_or_init(|| parse_idle_ms(std::env::var("BOGDY_STAGING_IDLE_MS").ok().as_deref()))
+fn idle_ms_for(configured: Option<u64>, available_phys: Option<u64>) -> u64 {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    // Upload arenas are a cache. Keep them around while the host has room
+    // to reuse them, and shorten that lifetime before the game competes
+    // with Windows for memory. The input is the lower of physical RAM and
+    // commit headroom. The configured timeout remains an upper bound.
+    let adaptive = match available_phys {
+        Some(bytes) if bytes < 3 * GIB => 1_000,
+        Some(bytes) if bytes < 5 * GIB => 5_000,
+        Some(bytes) if bytes < 8 * GIB => 15_000,
+        Some(_) => 60_000,
+        None => IDLE_MS,
+    };
+    configured.map_or(adaptive, |ms| ms.min(adaptive))
+}
+
+pub(crate) fn idle_ms(available: Option<u64>) -> u64 {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let configured = *MS.get_or_init(|| std::env::var("BOGDY_STAGING_IDLE_MS").ok().map(|v| parse_idle_ms(Some(&v))));
+    idle_ms_for(configured, available)
 }
 
 /// Upload memory cut for one upload: the CPU writes the piece, and the
@@ -84,8 +101,8 @@ impl Usage {
         self.waiting == 0 && self.sent_in <= finished
     }
 
-    fn expired(&mut self, finished: u64, now: u64) -> bool {
-        self.reusable(finished) && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= idle_ms()
+    fn expired(&mut self, finished: u64, now: u64, idle_ms: u64) -> bool {
+        self.reusable(finished) && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= idle_ms
     }
 }
 
@@ -108,10 +125,10 @@ pub(crate) struct Staging<B = ID3D12Resource> {
 unsafe impl<B: Send> Send for Staging<B> {}
 
 impl<B> Staging<B> {
-    /// Takes spare arenas beyond [`MAX_IDLE_ARENAS`] or unused for [`IDLE_MS`].
-    /// Keeps the current arena ready for the next cut. The caller drops the
-    /// returned buffers outside its lock.
-    pub(crate) fn trim(&mut self, finished: u64, now: u64) -> Vec<B> {
+    /// Takes spare arenas beyond [`MAX_IDLE_ARENAS`] or idle past the
+    /// RAM-adjusted timeout. Keeps the current arena ready for the next cut.
+    /// The caller drops the returned buffers outside its lock.
+    pub(crate) fn trim(&mut self, finished: u64, now: u64, idle_ms: u64) -> Vec<B> {
         let mut idle = 0usize;
         let mut released = Vec::new();
         for (i, slot) in self.arenas.iter_mut().enumerate() {
@@ -122,7 +139,7 @@ impl<B> Staging<B> {
                 continue;
             };
             if arena.usage.reusable(finished) {
-                if arena.usage.expired(finished, now) || idle >= MAX_IDLE_ARENAS {
+                if arena.usage.expired(finished, now, idle_ms) || idle >= MAX_IDLE_ARENAS {
                     released.push(slot.take().unwrap().buffer);
                 } else {
                     idle += 1;
@@ -345,15 +362,26 @@ mod tests {
     #[test]
     fn a_spare_waits_for_every_piece_and_its_last_submission() {
         let mut usage = Usage { waiting: 1, sent_in: 12, idle_since: None };
-        assert!(!usage.expired(12, 0));
+        assert!(!usage.expired(12, 0, IDLE_MS));
         usage.waiting = 0;
-        assert!(!usage.expired(11, 0));
-        assert!(!usage.expired(12, 100));
+        assert!(!usage.expired(11, 0, IDLE_MS));
+        assert!(!usage.expired(12, 100, IDLE_MS));
         assert_eq!(super::parse_idle_ms(None), IDLE_MS);
         assert_eq!(super::parse_idle_ms(Some("60000")), 60_000);
         assert_eq!(super::parse_idle_ms(Some("5")), 1_000);
-        assert!(!usage.expired(12, 100 + IDLE_MS - 1));
-        assert!(usage.expired(12, 100 + IDLE_MS));
+        assert!(!usage.expired(12, 100 + IDLE_MS - 1, IDLE_MS));
+        assert!(usage.expired(12, 100 + IDLE_MS, IDLE_MS));
+    }
+
+    #[test]
+    fn idle_retention_grows_with_free_ram_and_shrinks_under_pressure() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(idle_ms_for(None, Some(2 * GIB)), 1_000);
+        assert_eq!(idle_ms_for(None, Some(4 * GIB)), 5_000);
+        assert_eq!(idle_ms_for(None, Some(6 * GIB)), 15_000);
+        assert_eq!(idle_ms_for(None, Some(9 * GIB)), 60_000);
+        assert_eq!(idle_ms_for(Some(5_000), Some(9 * GIB)), 5_000);
+        assert_eq!(idle_ms_for(None, None), IDLE_MS);
     }
 
     #[test]
@@ -393,7 +421,7 @@ mod tests {
             name: "test upload",
             made: |_, _| {},
         };
-        let released = staging.trim(10, IDLE_MS + 1);
+        let released = staging.trim(10, IDLE_MS + 1, IDLE_MS);
         assert_eq!(released, vec![4, 9, 10]);
         assert_eq!(staging.arenas.len(), 9);
         assert!(staging.arenas[0].is_none());

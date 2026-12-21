@@ -70,7 +70,7 @@ if ($Child) {
         $p | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { } -PassThru
     }
     $script = Join-Path $spec.root "scripts\$(if ($spec.mode -eq 'play') { 'PLAY_AMD.ps1' } else { 'PREPARE_AMD.ps1' })"
-    $arguments = @{ Executable = (Join-Path $spec.root 'victory-amd.exe'); GameDirectory = $spec.game; CacheDirectory = $spec.cache
+    $arguments = @{ Executable = (Join-Path $spec.root 'durkz-amd.exe'); GameDirectory = $spec.game; CacheDirectory = $spec.cache
         LogDirectory = $spec.logs; DataDirectory = $spec.data }
     if ($spec.mode -eq 'play' -and $spec.env.PSObject.Properties['VICTORY_TEXTURE_PROFILE']) { $arguments.TextureProfile = $spec.env.VICTORY_TEXTURE_PROFILE }
     & $script @arguments *> $null
@@ -220,7 +220,7 @@ try {
         # V2.8 (#208): the start scripts stop a mixed install when START_CHECKS_AMD.ps1 is missing; older trees lack it.
         $startChecks = Join-Path $Tree 'scripts\START_CHECKS_AMD.ps1'
         if (Test-Path -LiteralPath $startChecks) { Copy-Item -LiteralPath $startChecks -Destination (Join-Path $release 'scripts') }
-        New-Item -ItemType File (Join-Path $release 'victory-amd.exe'), (Join-Path $dir 'game\game_scarlett_master.exe') | Out-Null
+        New-Item -ItemType File (Join-Path $release 'durkz-amd.exe'), (Join-Path $dir 'game\game_scarlett_master.exe') | Out-Null
         $cache = Join-Path $dir 'cache'
         Clear-CheckEnvironment
         if ($Side -eq 'win') {
