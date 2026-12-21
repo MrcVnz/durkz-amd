@@ -25,7 +25,7 @@
 //!   picture shown anyway; where not, the colour without the interface
 //!   (`crate::hudless`, `BOGDY_FSR_HUDLESS=1`) is warped and the interface is
 //!   kept where the title's picture has it. With neither, or under the base
-//!   rate (`BOGDY_FG_OWN_MULTI_MIN_FPS`, 50; back on 10 % above going off), only
+//!   rate (`BOGDY_FG_OWN_MULTI_MIN_FPS`, 40; back on 10 % above going off), only
 //!   FSR's middle frame is shown (2x). Depth is not used (no disocclusion
 //!   handling: the warp takes the older side's sample where a place is hidden).
 //!   The engine's `MVFG` of other forks (GPL-3.0, `references\larp`) was read for
@@ -74,7 +74,41 @@ impl Config {
     }
 }
 
+/// The switches as they stand now: [`base_config`], with the own way on while
+/// the "Bogdy" generator (V3.1 C, experimental) is chosen and runs
+/// ([`crate::dlssfg::bogdy_runs`]). Without Bogdy it is [`base_config`], as in V3.0.
 fn config() -> Config {
+    let mut c = base_config();
+    if !c.own && crate::dlssfg::bogdy_runs() {
+        c.own = true;
+    }
+    c
+}
+
+/// Whether the own way runs for the "Bogdy" generator (not the V3.0 C switch).
+fn bogdy() -> bool {
+    !base_config().own && crate::dlssfg::bogdy_runs()
+}
+
+/// The multiplier the last frame showed (0: none of ours yet).
+static SHOWN_NOW: AtomicU32 = AtomicU32::new(0);
+
+/// For the overlay and the menu: what the last frame showed, e.g. `4x Bogdy`
+/// or `2x FSR (Bogdy, base under 30 fps)`.
+pub(crate) fn shown_label() -> String {
+    label_for(SHOWN_NOW.load(Relaxed), bogdy(), config().min_fps)
+}
+
+fn label_for(shown: u32, bogdy: bool, min_fps: f32) -> String {
+    match shown {
+        0 | 1 | 2 if bogdy => format!("2x FSR (Bogdy, base under {min_fps:.0} fps)"),
+        0 | 1 | 2 => "2x FSR".to_owned(),
+        n if bogdy => format!("{n}x Bogdy"),
+        n => format!("{n}x FSR"),
+    }
+}
+
+fn base_config() -> Config {
     static CONFIG: OnceLock<Config> = OnceLock::new();
     *CONFIG.get_or_init(|| {
         use bogdy_core::fgmulti as m;
@@ -110,6 +144,10 @@ pub(crate) fn fsr_offer() -> u32 {
 /// honour more than one output (and the own way is not on).
 pub(crate) fn live_most(offer: u32) -> u32 {
     let c = config();
+    if bogdy() {
+        // V3.1 C: FSR's offer may have been taken before the choice was read.
+        return offer.max(c.offer());
+    }
     if !c.active() || c.own {
         return offer;
     }
@@ -126,7 +164,13 @@ pub(crate) fn status_note(asked: u32) -> String {
     if asked < 2 || !c.active() {
         return String::new();
     }
-    let how = if c.own {
+    let how = if bogdy() {
+        format!(
+            "Bogdy (experimental) 3x/4x (FSR + warp) from a {:.0} fps base, 2x under it; showing {}",
+            c.min_fps,
+            shown_label()
+        )
+    } else if c.own {
         format!("own 3x/4x (FSR + warp), from {:.0} fps base", c.min_fps)
     } else {
         match state().native {
@@ -416,6 +460,9 @@ struct Stats {
     held_hud: u64,
     fsr_us: Vec<u32>,
     own_us: Vec<u32>,
+    /// How late our pictures were shown, and how long showing one took (microseconds).
+    late_us: Vec<u32>,
+    present_us: Vec<u32>,
 }
 
 struct State {
@@ -444,6 +491,8 @@ fn state() -> MutexGuard<'static, State> {
             held_hud: 0,
             fsr_us: Vec::new(),
             own_us: Vec::new(),
+            late_us: Vec::new(),
+            present_us: Vec::new(),
         },
         since: None,
         decided_said: false,
@@ -468,9 +517,18 @@ pub(crate) fn note_shown(slot: Option<usize>, late: Duration) {
     }
     let mut s = state();
     s.stats.shown += 1;
+    s.stats.late_us.push(u32::try_from(late.as_micros()).unwrap_or(u32::MAX));
     if late > Duration::from_millis(2) {
         s.stats.late += 1;
     }
+}
+
+/// How long showing one of our pictures took (the present call).
+pub(crate) fn note_present(slot: Option<usize>, took: Duration) {
+    if slot.is_none() || !config().active() {
+        return;
+    }
+    state().stats.present_us.push(u32::try_from(took.as_micros()).unwrap_or(u32::MAX));
 }
 
 /// The 5 s line, from `s` (its counts are reset).
@@ -501,10 +559,12 @@ fn report(s: &mut State, now: Instant) {
         held_for_no_interface_path = st.held_hud,
         fsr_gpu_ms = median(st.fsr_us),
         own_gpu_ms = median(st.own_us),
+        late_ms = median(st.late_us),
+        present_ms = median(st.present_us),
         native = ?s.native,
         ring_waits = RING_WAITS.load(Relaxed),
         "frame generation past 2x, last 5 s: pictures of ours made / shown / late (>2 ms) / let go; frames held at 2x; \
-         card time (median) of FSR's dispatch and of our passes; waits for a set of views still on the card (since the start)"
+         card time (median) of FSR's dispatch and of our passes; median lateness of ours and of a present call; waits for a set of views still on the card (since the start)"
     );
 }
 
@@ -622,7 +682,31 @@ pub(crate) fn begin(
     report(&mut s, Instant::now());
     s.stats.frames += 1;
     let mode = if c.own {
-        s.own_on = gate(s.own_on, base_fps, c.min_fps);
+        let was = s.own_on;
+        let by_bogdy = bogdy();
+        s.own_on = if by_bogdy {
+            bogdy_core::fgmulti::bogdy_full(was, base_fps, c.min_fps)
+        } else {
+            gate(was, base_fps, c.min_fps)
+        };
+        if by_bogdy && was != s.own_on && each >= 2 {
+            // V3.1 C: one clear line at each change, so a run's log shows it.
+            if s.own_on {
+                tracing::warn!(
+                    base_fps = format_args!("{base_fps:.1}"),
+                    "frame generation, Bogdy: base rate {base_fps:.1} fps, back over {:.0}: {}x",
+                    c.min_fps * 1.1,
+                    each + 1
+                );
+            } else {
+                tracing::warn!(
+                    base_fps = format_args!("{base_fps:.1}"),
+                    "frame generation, Bogdy: base rate {base_fps:.1} fps, under {:.0}: 2x (FSR's frame) until it is back over {:.0}",
+                    c.min_fps,
+                    c.min_fps * 1.1
+                );
+            }
+        }
         let vectors_ok = typed(vectors).is_some();
         if each >= 2 && !s.own_on {
             s.stats.held_fps += 1;
@@ -651,6 +735,7 @@ pub(crate) fn begin(
         Mode::Native(s.native)
     };
     let plan = plan_for(each, mode);
+    SHOWN_NOW.store(plan.shown.len() as u32 + 1, Relaxed);
     // A read-back slot whose last frame has run (else this frame is not measured).
     let slot = gpu.and_then(|_| {
         let i = s.next % SLOTS;
@@ -1555,6 +1640,20 @@ mod tests {
             at[1].0.abs_diff(step) <= Duration::from_nanos(2)
                 && kept.abs_diff(step * 2) <= Duration::from_nanos(2)
         );
+    }
+
+    #[test]
+    fn should_label_what_is_shown_for_the_overlay() {
+        assert_eq!(label_for(4, true, 30.0), "4x Bogdy");
+        assert_eq!(label_for(3, true, 30.0), "3x Bogdy");
+        assert_eq!(label_for(2, true, 30.0), "2x FSR (Bogdy, base under 30 fps)");
+        assert_eq!(label_for(2, false, 30.0), "2x FSR");
+    }
+
+    #[test]
+    fn should_offer_nothing_past_2x_without_a_switch() {
+        let off = Config::from_text(None, None, None);
+        assert!(!off.active() && off.offer() == 1 && off.min_fps == 30.0);
     }
 
     #[test]

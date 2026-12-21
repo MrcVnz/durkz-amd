@@ -2550,6 +2550,22 @@ pub(crate) fn sync_wait(list: &HostList) {
     recorded(list, stats::SITE_SYNC);
 }
 
+/// V3.1 (`BOGDY_RT_BUILD_STAGE_BARRIER`, `crate::rt`): the wait after the layer's structure
+/// builds as one global barrier: before, only `stages` (RT build/copy/post-build info and
+/// compute) and their writes (UAV, structure writes); after, every stage and access.
+pub(crate) fn rt_build_wait(list: &HostList, stages: u32) {
+    let wait = rt_build_global(stages);
+    list.note_barriers(&[wait], &[]);
+    list.bump_indirect_epoch();
+    record(&list.list7, &[wait], &[]);
+}
+
+/// The global barrier [`rt_build_wait`] records.
+fn rt_build_global(stages: u32) -> Global {
+    use windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE as AS_WRITE;
+    Global { sync: [stages, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS | AS_WRITE.0 as u32, ACCESS_COMMON] }
+}
+
 /// The title's wait for earlier work as [`sync_wait`] records it.
 pub(crate) fn sync_on(list: &ID3D12GraphicsCommandList7) {
     record(list, &[FULL], &[]);

@@ -161,7 +161,7 @@ pub enum Switch {
     /// V3.0 (T7): the engine's own 3x/4x over FSR's 2x, `BOGDY_FG_OWN_MULTI`.
     FgOwnMulti,
     /// V3.0 (T7): the base frame rate under which the own 3x/4x goes back
-    /// to 2x, `BOGDY_FG_OWN_MULTI_MIN_FPS` (default 50).
+    /// to 2x, `BOGDY_FG_OWN_MULTI_MIN_FPS` (default 30).
     FgOwnMultiMinFps,
     /// V3.0 (T8): the new memory core, `BOGDY_CORE_V3`, experimental (off by
     /// default: V2.8's core, the one measured best in play; on: the V3 core).
@@ -583,7 +583,7 @@ impl Target {
             Target::Switch(Switch::CpuProfile) => Some("aggressive"),
             Target::Switch(Switch::FsrFgGenerated) => Some("1"),
             Target::Switch(Switch::FgOwnMulti | Switch::CoreV3Pipelines) => Some("off"),
-            Target::Switch(Switch::FgOwnMultiMinFps) => Some("50"),
+            Target::Switch(Switch::FgOwnMultiMinFps) => Some("30"),
             Target::Switch(Switch::CoreV3) => Some("off"),
             Target::Switch(Switch::ListFenceEarly | Switch::ListFenceAlarmMb) => Some("512"),
             Target::Switch(Switch::FgVramReserveMb) => Some("256"),
@@ -1072,9 +1072,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "language",
         page: Page::Picture,
         label: "Language",
-        about: "Language of these menus and the overlay (F9, loading card): auto follows Windows; English or Spanish.",
+        about: "Language of these menus and the overlay (F9, loading card): auto follows Windows; English, Spanish or French.",
         target: Target::Switch(Switch::Language),
-        choices: &[c("en", 0.0), c("es", 1.0)],
+        choices: &[c("en", 0.0), c("es", 1.0), c("fr", 2.0)],
         when: When::Now,
         env: Some("BOGDY_LANGUAGE"),
     },
@@ -1288,7 +1288,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: on a Radeon one to each (2x), by AMD FSR or Intel XeSS. Needs FSR or XeSS upscaling. 3x/4x only with the experimental V3.0 C switches (BOGDY_FG_OWN_MULTI, BOGDY_FSR_FG_GENERATED): more artifacts, no lower latency, needs 50+ fps base.",
+        about: "Pictures generated between the title's frames: on a Radeon one to each (2x), by AMD FSR or Intel XeSS. Needs FSR or XeSS upscaling. 3x/4x only with the Bogdy generator (experimental) or the experimental V3.0 C switches (BOGDY_FG_OWN_MULTI, BOGDY_FSR_FG_GENERATED): more artifacts, no lower latency, needs a 30 fps base or more (under 30 it goes to 2x by itself).",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("6x", 5.0)],
         when: When::Now,
@@ -1298,9 +1298,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: AMD FSR (2x on any Radeon) or Intel XeSS (2x; libxess_fg.dll + libxell.dll in xess\\ beside bogdy.exe; takes effect on restart).",
+        about: "What generates the pictures between the title's frames: AMD FSR (2x on any Radeon), Intel XeSS (2x; libxess_fg.dll + libxell.dll in xess\\ beside bogdy.exe; takes effect on restart) or Bogdy (experimental: the engine's own 3x/4x over FSR, from a 30 fps base; under 30 it goes to 2x by itself; takes effect on restart).",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("bogdy", 4.0)],
         when: When::Now,
         env: Some("BOGDY_FRAME_GENERATOR"),
     },
@@ -1342,7 +1342,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "fsr_fg_generated",
         page: Page::Picture,
         label: "FSR frames per real one",
-        about: "Experimental: frames AMD FSR generates itself between two real ones (1 = 2x, 2 = 3x, 3 = 4x). More than 1 lets frame generation offer 3x/4x: more artifacts, no lower latency, needs 50+ fps base.",
+        about: "Experimental: frames AMD FSR generates itself between two real ones (1 = 2x, 2 = 3x, 3 = 4x). More than 1 lets frame generation offer 3x/4x: more artifacts, no lower latency, needs a 30 fps base or more (under 30 it goes to 2x by itself).",
         target: Target::Switch(Switch::FsrFgGenerated),
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0)],
         when: When::Start("the frame generator is set up with it once"),
@@ -1351,8 +1351,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "fg_own_multi",
         page: Page::Picture,
-        label: "Engine 3x/4x frame generation",
-        about: "Experimental: the engine adds its own frames over FSR's 2x to give 3x/4x. Lets frame generation offer 3x/4x: more artifacts, no lower latency, needs 50+ fps base.",
+        label: "Bogdy 3x/4x frame generation (engine)",
+        about: "Experimental, Bogdy generator: the engine adds its own frames over FSR's 2x to give 3x/4x. Lets frame generation offer 3x/4x: more artifacts, no lower latency, needs a 30 fps base or more (under 30 it goes to 2x by itself).",
         target: Target::Switch(Switch::FgOwnMulti),
         choices: SWITCH,
         when: When::Start("the frame generator is set up with it once"),
@@ -1364,7 +1364,7 @@ pub const SETTINGS: &[Setting] = &[
         label: "3x/4x least base FPS",
         about: "Below this base frame rate the engine's own 3x/4x goes back to 2x (back on 10% above it).",
         target: Target::Switch(Switch::FgOwnMultiMinFps),
-        choices: &[c("40", 40.0), c("50", 50.0), c("60", 60.0), c("70", 70.0)],
+        choices: &[c("30", 30.0), c("40", 40.0), c("50", 50.0), c("60", 60.0), c("70", 70.0)],
         when: When::Start("the frame generator is set up with it once"),
         env: Some("BOGDY_FG_OWN_MULTI_MIN_FPS"),
     },
@@ -2135,7 +2135,7 @@ mod tests {
         assert_eq!(with(1), ["off", "2x"]);
         assert_eq!(with(3), ["off", "2x", "3x", "4x"]);
         assert!(fg.offers_with(4, Vendor::Any, 1));
-        assert!(frame_generation_warning(true).contains("50 fps") && frame_generation_warning(false).contains("50 fps"));
+        assert!(frame_generation_warning(true).contains("30 fps") && frame_generation_warning(false).contains("30 fps"));
     }
 
     /// V3.0: every image preset names real rows and their values; clarity

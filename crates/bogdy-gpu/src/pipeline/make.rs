@@ -2895,7 +2895,11 @@ fn progress() {
 
 /// A count with thousands grouped (`12.340` in Spanish, `12,340` in English).
 fn grouped(n: u64) -> String {
-    let sep = if bogdy_core::i18n::language() == "es" { '.' } else { ',' };
+    let sep = match bogdy_core::i18n::language() {
+        "es" => '.',
+        "fr" => ' ',
+        _ => ',',
+    };
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {
@@ -3540,6 +3544,12 @@ fn glass_safe_device(device: u32) -> bool {
         | 0x747E // Navi 32
         | 0x73F0 | 0x7480 | 0x7483 | 0x7499 | 0x749F // Navi 33
     )
+}
+
+/// V3.1: whether the selected AMD adapter is an RDNA 3 card (RX 7000), told by the
+/// PCI ids of [`glass_safe_device`]. False before an AMD adapter is selected.
+pub(crate) fn host_is_rdna3() -> bool {
+    glass_safe_device(GLASS.device.load(Ordering::Relaxed))
 }
 
 fn glass_override(value: Result<String, std::env::VarError>) -> (Option<bool>, &'static str) {

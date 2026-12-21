@@ -68,7 +68,80 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Keeps compiled pipelines and the lists of the title's creations in
 /// `dir` from now on.
 pub fn use_pipeline_cache(dir: PathBuf) {
+    if purge_after_removal_on() {
+        purge_after_removal(&dir, AFTER_REMOVAL_WINDOW);
+    }
     let _ = DIR.set(dir);
+}
+
+/// V3.1 (T1): the note a device removal leaves in the cache's folder, its time
+/// in seconds since 1970 (`BOGDY_CACHE_PURGE_AFTER_TDR`).
+const AFTER_REMOVAL_NOTE: &str = "pipeline-cache-after-removal";
+
+/// How long before the removal entries written count as suspect.
+const AFTER_REMOVAL_WINDOW: Duration = Duration::from_secs(180);
+
+/// V3.1 (T1) `BOGDY_CACHE_PURGE_AFTER_TDR` (on unless `0`/`off`/`false`/`no`):
+/// after a device removal (a TDR), the next start deletes the pipeline entries
+/// written from 3 min before it on and the packs (`pack-v1.bin`, refilled as the
+/// start goes): a TDR while pipelines were made left blobs the next start
+/// crashed on (0x80000003, RDNA2, #323/#289) until they were deleted by hand.
+/// Only those pipelines are compiled again; the picture does not change.
+fn purge_after_removal_on() -> bool {
+    !bogdy_core::switches::var("BOGDY_CACHE_PURGE_AFTER_TDR")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// At a device removal: leaves [`AFTER_REMOVAL_NOTE`] for the next start. Best effort.
+pub(crate) fn note_removal() {
+    let Some(dir) = DIR.get() else { return };
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let _ = std::fs::write(dir.join(AFTER_REMOVAL_NOTE), secs.to_string());
+}
+
+/// If `dir` has [`AFTER_REMOVAL_NOTE`]: deletes in every entries folder
+/// (`blobs*`) the entries modified from `window` before the noted time on, and
+/// the pack, then the note. Returns the entries deleted.
+fn purge_after_removal(dir: &Path, window: Duration) -> u64 {
+    let note = dir.join(AFTER_REMOVAL_NOTE);
+    let Ok(text) = std::fs::read_to_string(&note) else { return 0 };
+    let Ok(secs) = text.trim().parse::<u64>() else {
+        let _ = std::fs::remove_file(&note);
+        return 0;
+    };
+    let from = std::time::UNIX_EPOCH + Duration::from_secs(secs).saturating_sub(window);
+    let mut deleted = 0u64;
+    let mut packs = 0u32;
+    let folders = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| {
+        e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_str().is_some_and(|n| n.starts_with("blobs"))
+    });
+    for folder in folders {
+        let folder = folder.path();
+        if std::fs::remove_file(folder.join(pack::FILE_NAME)).is_ok() {
+            packs += 1;
+        }
+        for bucket in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if !bucket.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            for entry in std::fs::read_dir(bucket.path()).into_iter().flatten().flatten() {
+                let recent = entry.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).is_some_and(|t| t >= from);
+                if recent && std::fs::remove_file(entry.path()).is_ok() {
+                    deleted += 1;
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&note);
+    tracing::warn!(
+        deleted,
+        packs,
+        "pipeline cache: the last run lost the device; entries written from 3 min before it and the pack were deleted \
+         (made again as needed; BOGDY_CACHE_PURGE_AFTER_TDR=0 keeps them)"
+    );
+    deleted
 }
 
 /// The folder they are kept in, if any.
@@ -1596,6 +1669,29 @@ mod tests {
         std::fs::remove_dir(path.parent().unwrap())?;
         std::fs::remove_dir(other_path.parent().unwrap())?;
         std::fs::remove_dir(root)
+    }
+
+    /// V3.1 (T1, `BOGDY_CACHE_PURGE_AFTER_TDR`): after a removal's note, the entries written
+    /// in the window and the pack go, older entries stay, and the note goes.
+    #[test]
+    fn should_delete_only_recent_entries_and_the_pack_after_a_removal() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("bogdy-purge-tdr-{}", std::process::id()));
+        let bucket = root.join("blobs").join("ab");
+        std::fs::create_dir_all(&bucket)?;
+        let (old, new) = (bucket.join("old"), bucket.join("new"));
+        std::fs::write(&old, b"old")?;
+        std::fs::write(&new, b"new")?;
+        std::fs::write(root.join("blobs").join(pack::FILE_NAME), b"pack")?;
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&old)?.set_modified(hour_ago)?;
+        assert_eq!(purge_after_removal(&root, AFTER_REMOVAL_WINDOW), 0, "no note: nothing goes");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        std::fs::write(root.join(AFTER_REMOVAL_NOTE), now.to_string())?;
+        assert_eq!(purge_after_removal(&root, AFTER_REMOVAL_WINDOW), 1);
+        assert!(old.is_file() && !new.exists());
+        assert!(!root.join("blobs").join(pack::FILE_NAME).exists());
+        assert!(!root.join(AFTER_REMOVAL_NOTE).exists());
+        std::fs::remove_dir_all(root)
     }
 
     #[test]

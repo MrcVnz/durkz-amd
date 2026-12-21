@@ -480,6 +480,20 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
+    if let Some(hook) = ON_UNHANDLED.get() {
+        hook();
+    }
+}
+
+/// What runs once an unhandled exception is reported ([`set_on_unhandled`]).
+static ON_UNHANDLED: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Runs `hook` once an unhandled exception is reported, before the process
+/// ends: for what hardware should not be left in (a pad's motors running, its
+/// triggers stiff). The thread that crashed calls it and may hold any lock,
+/// so it must not wait for one without a limit.
+pub fn set_on_unhandled(hook: fn()) {
+    let _ = ON_UNHANDLED.set(hook);
 }
 
 /// Diagnostic pointers may be stale. Let Windows check the source range and

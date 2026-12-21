@@ -830,17 +830,20 @@ fn lock_var(opt: &super::Opt) -> Option<String> {
 
 /// Intel's swap chain is made once, at the start.
 const XESS_WHY: &str = "Intel XeSS's swap chain is made once, at start";
+/// V3.1 C: the swap chain Bogdy (experimental) presents through is chosen once, at start.
+const WHY_AT_START_FOR_BOGDY: &str = "the swap chain Bogdy presents through is chosen once, at start";
 
 /// What XeSS frame generation makes of a frame-generation row: with Intel's
 /// swap chain presenting, neither the generator nor the multiplier changes
 /// before a restart; nor is XeSS taken up without one.
 fn xess_rule(target: Target, chosen: &str, presents: bool) -> Option<When> {
     let start = match target {
-        Target::FrameGenerator => presents || chosen == "xess",
+        // V3.1 C: Bogdy (experimental) runs without AMD's swap chain, which is made at the start.
+        Target::FrameGenerator => presents || chosen == "xess" || chosen == "bogdy",
         Target::FrameGeneration => presents,
         _ => false,
     };
-    start.then_some(When::Start(XESS_WHY))
+    start.then_some(When::Start(if chosen == "bogdy" && !presents { WHY_AT_START_FOR_BOGDY } else { XESS_WHY }))
 }
 
 /// Why a live upscaler change was held for the next start (V3.0, vodka #3340).
@@ -1020,6 +1023,7 @@ fn words(text: &str) -> String {
     match text {
         "fsr" => "AMD FSR".to_owned(),
         "xess" => "Intel XeSS".to_owned(),
+        "bogdy" => tr("menu.value.bogdy", "Bogdy (experimental)").to_owned(),
         "dlss" => "NVIDIA DLSS".to_owned(),
         "series-s" => "Xbox Series S".to_owned(),
         "series-x" => "Xbox Series X".to_owned(),
@@ -1872,13 +1876,13 @@ mod tests {
         assert_eq!(category(display), 0);
     }
 
-    /// The menu in both languages, written to `BOGDY_UI_SNAPSHOT`.
+    /// The menu in each language, written to `BOGDY_UI_SNAPSHOT`.
     #[test]
     fn snapshot_of_the_menu() {
         use crate::settings::load;
         const CHILD: &str = "BOGDY_TEST_MENU_SNAPSHOT";
         let Some(language) = std::env::var_os(CHILD) else {
-            for language in ["en", "es"] {
+            for language in ["en", "es", "fr"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                     .env(CHILD, language)
@@ -1970,6 +1974,9 @@ mod tests {
     fn xess_generation_waits_for_a_restart_both_ways() {
         let start = |t, chosen, presents| xess_rule(t, chosen, presents).is_some();
         assert!(start(Target::FrameGenerator, "xess", false));
+        assert!(start(Target::FrameGenerator, "bogdy", false));
+        assert!(!start(Target::FrameGenerator, "dlss", false));
+        assert!(!start(Target::FrameGeneration, "4x", false));
         assert!(start(Target::FrameGenerator, "fsr", true));
         assert!(!start(Target::FrameGenerator, "fsr", false));
         assert!(start(Target::FrameGeneration, "off", true));

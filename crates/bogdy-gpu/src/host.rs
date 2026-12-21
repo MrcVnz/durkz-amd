@@ -1442,7 +1442,10 @@ fn list_fence_take(fence: &ListFence, object: Retired, how: RetireAs, held: Opti
     // caller's route, never under the ledger's lock, as a drop may give a
     // list's number back. The next number is read under that lock, by
     // `listfence::Waiting::hold`.)
-    match fence.with_waiting(|waiting| waiting.hold(&fence.lists, ListFenced { object, then }, bytes)) {
+    // V3.1 (T1): the object's identity, so that its bytes count once however
+    // many references to it wait (`BOGDY_FENCE_BYTES_UNIQUE`).
+    let key = if fence_bytes_unique() { held_key(&*object.0) } else { 0 };
+    match fence.with_waiting(|waiting| waiting.hold_keyed(&fence.lists, ListFenced { object, then }, bytes, key)) {
         None => Ok(()),
         Some(back) => Err(back.object),
     }
@@ -1799,6 +1802,12 @@ fn parse_early_stale(raw: Option<&str>, default: u64) -> u64 {
     raw.map(str::trim).and_then(|v| v.parse::<u64>().ok()).unwrap_or(default)
 }
 
+/// V3.1 (T3) `BOGDY_LIST_FENCE_CAP_OBJECTS`'s rule: a number (0: off),
+/// else `listfence::CAP_OBJECTS`.
+fn parse_cap_objects(raw: Option<&str>) -> u64 {
+    raw.map(str::trim).and_then(|v| v.parse::<u64>().ok()).unwrap_or(listfence::CAP_OBJECTS)
+}
+
 /// Audit B/C 4: whether a list kept out is ever given up (V2.8's last resort
 /// and T1's early path): never while the quarantine (`quarantine`) governs
 /// such lists.
@@ -1825,6 +1834,7 @@ fn list_fence_early() -> listfence::Early {
         );
         let early = listfence::Early {
             stale: parse_early_stale(bogdy_core::switches::var("BOGDY_LIST_FENCE_EARLY_STALE").as_deref(), early.stale),
+            cap_objects: parse_cap_objects(bogdy_core::switches::var("BOGDY_LIST_FENCE_CAP_OBJECTS").as_deref()),
             ..early
         };
         if early.after == 0 {
@@ -1837,7 +1847,9 @@ fn list_fence_early() -> listfence::Early {
                 stale = early.stale,
                 pressure = early.pressure,
                 alarm = %alarm,
-                "list fence: early path on - a title list out for more than {} submissions whose own recording thread \
+                cap_objects = early.cap_objects,
+                "list fence: early path on (V3.1 T3: also with no pressure once cap_objects objects wait, \
+                 BOGDY_LIST_FENCE_CAP_OBJECTS, 0 off) - a title list out for more than {} submissions whose own recording thread \
                  has started {} recordings since, with objects waiting for it and not claimed by a submission, is given \
                  up once the card memory pressure is at level {} (bytes alarm {alarm}); a given-up list submitted later \
                  is dropped, never sent (BOGDY_LIST_FENCE_EARLY=0 off, BOGDY_LIST_FENCE_EARLY_PRESSURE, \
@@ -1879,7 +1891,9 @@ fn list_fence_give_up_early_in(fence: &ListFence, started: u64, pressure: u32, e
         let oldest = fence.lists.oldest();
         let moved_on = oldest.map_or(0, |o| o.moved_on());
         let bytes = fence.waiting_bytes.load(Ordering::Acquire);
-        let Some(token) = listfence::give_up_early(oldest, started, fence.any_waiting(), bytes, pressure, early) else {
+        let objects = fence.waiting_n.load(Ordering::Acquire);
+        let Some(token) = listfence::give_up_early(oldest, started, fence.any_waiting(), bytes, objects, pressure, early)
+        else {
             break;
         };
         if !fence.lists.give_up_close(token) {
@@ -2166,6 +2180,34 @@ fn held_bytes(object: &dyn std::any::Any) -> u64 {
         return unsafe { heap.GetDesc() }.SizeInBytes;
     }
     crate::heaps::released_heap_bytes(object).unwrap_or(0)
+}
+
+/// V3.1 (T1) `BOGDY_FENCE_BYTES_UNIQUE` (on unless `0`): the list fence's
+/// "~N MB waiting" counts each object's bytes once, however many references to
+/// it wait (#400: "5.83 M objects waiting (~56.6 M MB)", the same big buffers
+/// retired once per list). Only the count and the bytes alarm (off by
+/// default) read it; what is kept and when it goes do not change. `0`: V3.0's
+/// count, every reference at its object's size.
+fn fence_bytes_unique() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| fence_bytes_unique_from(std::env::var("BOGDY_FENCE_BYTES_UNIQUE").ok().as_deref()))
+}
+
+fn fence_bytes_unique_from(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0")
+}
+
+/// The identity of a retired card object for [`fence_bytes_unique`]: its COM
+/// pointer (a resource or a heap), 0 for anything else (counted per entry).
+fn held_key(object: &dyn std::any::Any) -> usize {
+    use windows::core::Interface;
+    if let Some(resource) = object.downcast_ref::<ID3D12Resource>() {
+        return resource.as_raw() as usize;
+    }
+    if let Some(heap) = object.downcast_ref::<ID3D12Heap>() {
+        return heap.as_raw() as usize;
+    }
+    0
 }
 
 /// [`held_bytes`] of a resource described by `desc`, `reserved` or not:
@@ -3146,6 +3188,8 @@ fn fail_after(mut text: String, runs: &[&HostList]) -> ! {
     // V2.8 perf fix: the next start records DRED's breadcrumbs
     // (`AmdDred::AfterRemoval`), which are off by default.
     note_removal_for_next_start();
+    // V3.1 (T1): the cache entries written around the removal go at the next start.
+    crate::pipeline::note_removal();
     text.push_str(&format!("; device removed: {e}"));
     // What a player's report needs: the reason by name, the card and
     // driver, its memory and the settings (V2.1's summary, lost in V2.2).
@@ -4739,8 +4783,8 @@ pub(crate) struct HostList {
     pub(crate) zones: crate::cardzones::OnList,
     /// The texts of the markers `note_op` and `note_program` set, in order
     /// (for device-removed data without marker texts), with the host GPU
-    /// range a copy reads.
-    notes: Mutex<Vec<Note>>,
+    /// range a copy reads. Also in [`NOTES_BY_LIST`] with device-removed data on.
+    notes: Notes,
     /// With `BOGDY_GPU_TIMING`: a GPU timestamp before each noted command
     /// and at the end, and where they are read back.
     #[cfg(feature = "diagnostics")]
@@ -4824,6 +4868,49 @@ pub(crate) const STAMPS: u32 = 4096;
 
 /// A marker's text and the host range its command reads.
 type Note = (String, Option<(u64, u64)>);
+
+/// The marker texts of a host list, shared with [`NOTES_BY_LIST`].
+type Notes = std::sync::Arc<Mutex<Vec<Note>>>;
+
+/// V3.0 (#342): with device-removed data on, the marker texts of every host
+/// list by its D3D12 list. A removal found while checking fences reaches
+/// [`Host::removal_data`] with no submission's lists at hand, and its report
+/// said "no marker" for every command of the list the card stopped in.
+static NOTES_BY_LIST: std::sync::LazyLock<Mutex<std::collections::HashMap<usize, NotesKept>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// An entry of [`NOTES_BY_LIST`]: gone with its host list.
+type NotesKept = std::sync::Weak<Mutex<Vec<Note>>>;
+
+/// Keeps `notes` findable by its D3D12 `list` for [`notes_of`]; an entry of a
+/// list let go is replaced when its address is reused.
+fn keep_notes_of(list: usize, notes: &Notes) {
+    let mut by_list = NOTES_BY_LIST.lock().unwrap_or_else(|e| e.into_inner());
+    if by_list.len() >= 1024 {
+        by_list.retain(|_, n| n.strong_count() > 0);
+    }
+    by_list.insert(list, std::sync::Arc::downgrade(notes));
+}
+
+/// The marker texts of the live host list of the D3D12 `list`.
+fn notes_of(list: usize) -> Option<Notes> {
+    NOTES_BY_LIST.lock().unwrap_or_else(|e| e.into_inner()).get(&list)?.upgrade()
+}
+
+/// The k-th marker command of `history` with the k-th of `notes`, and the
+/// command's place against a faulting address.
+fn markers_of(history: &[D3D12_AUTO_BREADCRUMB_OP], notes: &[Note], fault_va: Option<u64>) -> Vec<(u32, String)> {
+    history
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
+        .zip(notes.iter())
+        .map(|((at, _), (note, range))| {
+            let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
+            (at as u32, format!("{note}{}", place.unwrap_or_default()))
+        })
+        .collect()
+}
 
 /// What a title list submitted holds beside its host list
 /// (`crate::list`'s `taking`).
@@ -5418,7 +5505,24 @@ fn removal_note_path() -> Option<std::path::PathBuf> {
 fn note_removal_for_next_start() {
     if let Some(path) = removal_note_path() {
         let _ = std::fs::write(&path, b"a device removal; the next start records DRED breadcrumbs once\n");
+        // V3.1 (T1): and runs without submit ahead's profile default once (`crate::submitahead`).
+        let _ = std::fs::write(path.with_file_name(SUBMIT_AHEAD_NOTE), b"a device removal; the next start runs without submit ahead\n");
     }
+}
+
+/// V3.1 (T1): the note a device removal leaves for submit ahead ([`take_submit_ahead_note`]).
+const SUBMIT_AHEAD_NOTE: &str = "submit-ahead-off-next-start";
+
+/// V3.1 (T1): whether the last run lost the device; the note goes (one start
+/// without the aggressive profile's submit ahead per removal, `crate::submitahead`).
+pub(crate) fn take_submit_ahead_note() -> bool {
+    removal_note_path().map(|p| p.with_file_name(SUBMIT_AHEAD_NOTE)).is_some_and(|path| {
+        let found = path.is_file();
+        if found {
+            let _ = std::fs::remove_file(&path);
+        }
+        found
+    })
 }
 
 /// Whether the last run left the note of a removal; the note goes (one start
@@ -10309,6 +10413,10 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::passes::watch(&list);
             let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
+            let notes = Notes::default();
+            if dred_on() {
+                keep_notes_of(list.as_raw() as usize, &notes);
+            }
             Ok(HostList {
                 list,
                 list7,
@@ -10352,7 +10460,7 @@ impl Host {
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
                 zones: crate::cardzones::OnList::default(),
-                notes: Mutex::default(),
+                notes,
                 #[cfg(feature = "diagnostics")]
                 stamps: OnceLock::new(),
                 #[cfg(feature = "diagnostics")]
@@ -14599,19 +14707,12 @@ impl Host {
                     ));
                     let list = p.pCommandList.as_ref().map(|l| l.as_raw());
                     let run = runs.iter().find(|r| Some(r.list.as_raw()) == list);
+                    // V3.0 (#342): a list of an earlier submission still on the card
+                    // has its texts too (an empty `runs`: found checking fences).
+                    let kept = if run.is_none() { list.and_then(|l| notes_of(l as usize)) } else { None };
                     // The k-th marker command is the k-th note.
-                    let markers: Vec<(u32, String)> = run.map_or_else(Vec::new, |r| {
-                        let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
-                        history
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
-                            .zip(notes.iter())
-                            .map(|((at, _), (note, range))| {
-                                let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
-                                (at as u32, format!("{note}{}", place.unwrap_or_default()))
-                            })
-                            .collect()
+                    let markers = run.map(|r| &r.notes).or(kept.as_ref()).map_or_else(Vec::new, |n| {
+                        markers_of(history, &n.lock().unwrap_or_else(|e| e.into_inner()), fault_va)
                     });
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
@@ -22381,6 +22482,26 @@ mod removal_report_tests {
     }
 
     #[test]
+    fn should_name_the_programs_of_a_list_outside_the_failed_submission() {
+        let op = D3D12_AUTO_BREADCRUMB_OP;
+        // marker, indirect, marker, dispatch: what #342's stopped list held
+        let history = [op(0), op(5), op(0), op(6)];
+        let notes = Notes::default();
+        notes.lock().unwrap().extend([("indirect a".to_owned(), None), ("dispatch b".to_owned(), None)]);
+        // An address no live list has.
+        let list = std::ptr::from_ref(&notes) as usize;
+        assert!(notes_of(list).is_none());
+        keep_notes_of(list, &notes);
+        let kept = notes_of(list).expect("kept while the host list lives");
+        let markers = markers_of(&history, &kept.lock().unwrap(), None);
+        let text = in_flight(&history, &markers, 3);
+        assert!(text.contains("; command 1 (op 5 ExecuteIndirect): indirect a"), "{text}");
+        assert!(text.contains("; command 3 (op 6 Dispatch): dispatch b"), "{text}");
+        drop((kept, notes));
+        assert!(notes_of(list).is_none(), "a list let go is not named");
+    }
+
+    #[test]
     fn should_count_a_drop_at_once_only_when_a_list_closed_after_the_last_start() {
         assert!(!closed_after_start(0, 0));
         assert!(!closed_after_start(7, 7));
@@ -22558,7 +22679,7 @@ mod removal_report_tests {
     #[test]
     fn should_give_up_an_abandoned_list_early_and_count_its_late_submission() {
         let q = own_queues();
-        let early = listfence::Early { after: 100, moved_on: 3, alarm_bytes: u64::MAX, pressure: 1, stale: 0 };
+        let early = listfence::Early { after: 100, moved_on: 3, alarm_bytes: u64::MAX, pressure: 1, stale: 0, cap_objects: 0 };
         let kept = q.fence.opened(100);
         let how = RetireAs { own: false, hold: 0, nameable: nameable_in_tests };
         assert!(list_fence_take(q.fence, Retired(Box::new(7u32)), how, None).is_ok(), "kept for the list out");
@@ -22582,6 +22703,15 @@ mod removal_report_tests {
 
     /// V3.0 (T1): `BOGDY_LIST_FENCE_EARLY`, `BOGDY_LIST_FENCE_ALARM_MB` and (audit A #1)
     /// `BOGDY_LIST_FENCE_EARLY_PRESSURE`.
+    /// V3.1 (T3): `BOGDY_LIST_FENCE_CAP_OBJECTS` - a number (0 off), else the default.
+    #[test]
+    fn should_parse_the_list_fence_object_cap() {
+        assert_eq!(parse_cap_objects(None), listfence::CAP_OBJECTS);
+        assert_eq!(parse_cap_objects(Some("x")), listfence::CAP_OBJECTS);
+        assert_eq!(parse_cap_objects(Some(" 0 ")), 0);
+        assert_eq!(parse_cap_objects(Some("250000")), 250_000);
+    }
+
     #[test]
     fn should_read_the_early_path_switches() {
         let d = listfence::Early::DEFAULT;
@@ -22645,7 +22775,7 @@ mod removal_report_tests {
     #[test]
     fn should_drop_a_late_submission_of_a_given_up_list_and_shield_a_claimed_one() {
         let q = own_queues();
-        let early = listfence::Early { after: 100, moved_on: 1, alarm_bytes: u64::MAX, pressure: 1, stale: 0 };
+        let early = listfence::Early { after: 100, moved_on: 1, alarm_bytes: u64::MAX, pressure: 1, stale: 0, cap_objects: 0 };
         let how = RetireAs { own: false, hold: 0, nameable: nameable_in_tests };
         // Two parts of one recording, then the thread moves on.
         let parts = [AtomicU64::new(q.fence.opened(100)), AtomicU64::new(0)];

@@ -843,16 +843,39 @@ pub(crate) fn bound_guarded(
 /// skuza-oss/vodka #4224, larp #426): said once when first met.
 const SPLIT_V30: [&str; 3] = ["0f303afc7d91c03a", "1a90e86251be0059", "731a39171b568298"];
 
+/// `BOGDY_INDIRECT_SPLIT_V30` (on by default): `0`/`off` runs the [`SPLIT_V30`] programs as the
+/// title made them, as V2.7 did, instead of in parts. An A/B for the V3.0 hangs about 30 s after
+/// start (#323, #342): in their logs the GPU stops at an `ExecuteIndirect` under a second after
+/// the first of these programs runs in parts. Cost of `0`: a record over 65,535 groups in x (the
+/// trail map always, the scattering pair from 2160p Quality up) is not run whole.
+fn split_v30_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| split_v30_asked(std::env::var("BOGDY_INDIRECT_SPLIT_V30").ok().as_deref()))
+}
+
+fn split_v30_asked(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"))
+}
+
 /// Whether an indirect dispatch of program `hash` is executed as the title
 /// made it, and why: every program but those of [`OVER`].
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
-    if OVER.binary_search(&hash).is_ok() {
-        if SPLIT_V30.contains(&hash) {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| {
+    if SPLIT_V30.contains(&hash) {
+        let split = split_v30_on();
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            if split {
                 tracing::info!("indirect: program {hash} may pass 65,535 groups in x; it runs in parts (larp #426)");
-            });
-        }
+            } else {
+                tracing::info!("indirect: split programs run as made (BOGDY_INDIRECT_SPLIT_V30=0)");
+            }
+        });
+    }
+    bounded_with(hash, split_v30_on())
+}
+
+fn bounded_with(hash: &str, split_v30: bool) -> Option<Bound> {
+    if OVER.binary_search(&hash).is_ok() && (split_v30 || !SPLIT_V30.contains(&hash)) {
         return None;
     }
     Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
@@ -1128,6 +1151,21 @@ mod tests {
         assert!(OVER.windows(2).all(|pair| pair[0] < pair[1]), "OVER must be sorted for its binary search");
         for hash in SPLIT_V30 {
             assert_eq!(bounded(hash), None, "{hash}");
+        }
+    }
+
+    #[test]
+    fn split_v30_off_runs_only_the_v30_programs_as_made() {
+        assert!(split_v30_asked(None) && split_v30_asked(Some("1")) && split_v30_asked(Some("")));
+        assert!(!split_v30_asked(Some("0")) && !split_v30_asked(Some(" OFF ")));
+        for hash in SPLIT_V30 {
+            assert!(OVER.contains(&hash), "{hash}");
+            assert_eq!(bounded_with(hash, true), None, "{hash}");
+            assert!(bounded_with(hash, false).is_some(), "{hash} runs as made with the switch off");
+        }
+        // The rest of OVER (the final gathers, the resolves) still runs in parts either way.
+        for hash in OVER.iter().filter(|h| !SPLIT_V30.contains(h)) {
+            assert_eq!(bounded_with(hash, false), None, "{hash}");
         }
     }
 

@@ -49,6 +49,11 @@ impl Cache {
         Ok(Cache { root })
     }
 
+    /// The folder the cache keeps its entries in.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn path_for(&self, key: &CacheKey) -> PathBuf {
         let hex = key.to_hex();
         self.root.join(&hex[..2]).join(&hex[2..])

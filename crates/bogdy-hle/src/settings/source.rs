@@ -25,7 +25,7 @@ use super::{Opt, State, file, menu, parse, read_settings, state};
 /// The schema's format version.
 pub const SCHEMA_VERSION: u32 = 1;
 /// The engine line the schema is for.
-pub const ENGINE_LINE: &str = "3.0.0";
+pub const ENGINE_LINE: &str = "3.1.0";
 pub const SCHEMA_FILE: &str = "settings.schema.json";
 pub const EFFECTIVE_FILE: &str = "effective.json";
 pub const REQUEST_FILE: &str = "settings.request";

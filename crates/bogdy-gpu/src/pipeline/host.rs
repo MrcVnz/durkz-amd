@@ -243,6 +243,28 @@ fn d16_bias_fix() -> bool {
     *ON.get_or_init(|| !std::env::var("BOGDY_D16_BIAS").is_ok_and(|v| v.trim() == "0"))
 }
 
+/// V3.1 (`BOGDY_MESH_CONSERVATIVE`, idea of our PR #334): whether a mesh pipeline that asks
+/// for conservative raster is made without it. RDNA 3 hangs at the `DispatchMesh` of the LOD
+/// cross-fade cable program 38ad582f523fd7cf, the only one with conservative raster, and the
+/// hang goes away with it off (community tests in #303). Unset or `1`/`on`: kept as the title
+/// asks (default: no change to the image). `auto`: off on RDNA 3 cards only. `0`/`off`: off on
+/// any card. Visual cost where off: thin distant cables cover fewer pixels.
+fn mesh_conservative_off(setting: Option<&str>, rdna3: bool) -> bool {
+    match setting.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off") => true,
+        Some("auto") => rdna3,
+        _ => false,
+    }
+}
+
+/// Logs the first mesh pipelines made without conservative raster.
+fn note_mesh_conservative_off(shaders: &dyn std::fmt::Debug) {
+    static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+        tracing::info!(?shaders, "host mesh pipeline: conservative raster off (BOGDY_MESH_CONSERVATIVE)");
+    }
+}
+
 /// A title's constant depth bias as the host takes it. On a UNORM depth
 /// buffer D3D12 applies `DepthBias * 2^-bits`: the console's 16-bit depth
 /// has a 24-bit stand-in on the host, where its bias would be 2^8 times too
@@ -1406,6 +1428,21 @@ impl HostPipeline {
             Cow::Borrowed(g.describe())
         };
         if mesh.is_some() {
+            // V3.1 (`BOGDY_MESH_CONSERVATIVE`): conservative raster taken out of a mesh
+            // pipeline on RDNA 3 when asked; the name says so, so the blob is another one.
+            let mut raster = g.host_rasterizer();
+            let drop_conservative = raster.ConservativeRaster == D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON
+                && mesh_conservative_off(
+                    std::env::var("BOGDY_MESH_CONSERVATIVE").ok().as_deref(),
+                    super::make::host_is_rdna3(),
+                );
+            let state: Cow<'_, str> = if drop_conservative {
+                raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+                note_mesh_conservative_off(&shaders);
+                Cow::Owned(format!("{state} conservative off"))
+            } else {
+                state
+            };
             // "triangles": the stream names its topology (`mesh_pipeline`).
             let name = super::blobs::name(
                 "mesh triangles",
@@ -1416,7 +1453,8 @@ impl HostPipeline {
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
+            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, raster, sample_mask, depth_bounds, &name)
+            {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
@@ -1815,12 +1853,14 @@ fn graphics_depth_bounds_pipeline(
 /// mesh shader but the debug layer wants to agree with the shader (1323).
 /// The translation makes triangle mesh shaders only (`mesh_prologue`
 /// refuses others).
+#[allow(clippy::too_many_arguments)]
 fn mesh_pipeline(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
     ms: D3D12_SHADER_BYTECODE,
     ps: D3D12_SHADER_BYTECODE,
     g: &GraphicsState,
+    raster: D3D12_RASTERIZER_DESC,
     sample_mask: u32,
     depth_bounds: bool,
     name: &str,
@@ -1847,7 +1887,7 @@ fn mesh_pipeline(
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
             blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.host_rasterizer()),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, raster),
             depth,
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -1866,7 +1906,7 @@ fn mesh_pipeline(
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
             blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.host_rasterizer()),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, raster),
             depth: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, g.depth1()),
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -2510,6 +2550,21 @@ mod tests {
         assert_ne!(after_inputs, after_depth);
         assert_eq!(after_inputs, state.describe_legacy());
         assert_eq!(state.describe().as_ptr(), state.describe().as_ptr());
+    }
+
+    #[test]
+    fn should_drop_mesh_conservative_raster_only_when_asked() {
+        // Default: the title's state, on every card (the image does not change).
+        assert!(!mesh_conservative_off(None, true));
+        assert!(!mesh_conservative_off(Some("1"), true));
+        assert!(!mesh_conservative_off(Some("on"), true));
+        assert!(!mesh_conservative_off(Some("junk"), true));
+        // auto: RDNA 3 only.
+        assert!(mesh_conservative_off(Some(" AUTO "), true));
+        assert!(!mesh_conservative_off(Some("auto"), false));
+        // 0/off: any card.
+        assert!(mesh_conservative_off(Some("0"), false));
+        assert!(mesh_conservative_off(Some("off"), true));
     }
 
     #[test]

@@ -235,6 +235,16 @@ pub(super) const EARLY_STALE_SUBMISSIONS: u64 = 2048;
 /// for the card, a 887 ms frame.
 pub(super) const RELEASE_BATCH: usize = 4096;
 
+/// V3.1 (T3, `BOGDY_LIST_FENCE_CAP_OBJECTS`, 0 off): the objects waiting
+/// from which the early path no longer needs the card memory pressed. #400
+/// held 5.8 million objects and #342 6.8 GB at 28 s while the pressure level
+/// lagged behind; a cap on the count (not on the MB estimate, whose counter is
+/// T1's) lets the abandoned list go long before that. Everything else of the
+/// early path still holds: out for its bound, its thread moved on (or stale),
+/// never a list claimed by a submission, a late submission dropped; and what
+/// is let go leaves in [`RELEASE_BATCH`] batches.
+pub(super) const CAP_OBJECTS: u64 = 1_000_000;
+
 /// V3.0 (T1): the early path's bounds ([`give_up_early`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Early {
@@ -250,6 +260,8 @@ pub(super) struct Early {
     /// Submissions out past which its thread need not have moved on (0: it
     /// always must, as before).
     pub(super) stale: u64,
+    /// V3.1 (T3): objects waiting from which pressure is not needed (0: never).
+    pub(super) cap_objects: u64,
 }
 
 impl Early {
@@ -259,6 +271,7 @@ impl Early {
         alarm_bytes: EARLY_ALARM_BYTES,
         pressure: EARLY_PRESSURE,
         stale: EARLY_STALE_SUBMISSIONS,
+        cap_objects: CAP_OBJECTS,
     };
 }
 
@@ -277,7 +290,9 @@ impl Early {
 /// - nothing has claimed it for a submission (audit A #1, [`Lists::pin`]);
 /// - and the card's memory is under pressure at `early.pressure` or more
 ///   (3 by default), or the card memory estimated waiting for it
-///   (`waiting_bytes`) has reached `early.alarm_bytes` (off by default).
+///   (`waiting_bytes`) has reached `early.alarm_bytes` (off by default), or
+///   the objects waiting (`waiting_objects`) have reached `early.cap_objects`
+///   (V3.1 T3).
 ///
 /// The trade-off is [`give_up`]'s, made safe since audit A #1: a list given
 /// up that the title submits after all is never sent to the card (the
@@ -288,11 +303,13 @@ pub(super) fn give_up_early(
     started: u64,
     waiting: bool,
     waiting_bytes: u64,
+    waiting_objects: u64,
     pressure: u32,
     early: Early,
 ) -> Option<u64> {
     let oldest = oldest?;
-    let costly = pressure >= early.pressure || waiting_bytes >= early.alarm_bytes;
+    let capped = early.cap_objects != 0 && waiting_objects >= early.cap_objects;
+    let costly = pressure >= early.pressure || waiting_bytes >= early.alarm_bytes || capped;
     let age = oldest.age(started);
     // fix/v30-fence-batches: a list out past `early.stale` is abandoned even
     // if its own thread never recorded again.
@@ -469,9 +486,15 @@ impl Lists {
 pub(super) struct Waiting<T> {
     /// What waits, each under the number that was next when it was retired
     /// (non-decreasing from front to back), with its estimated card memory.
-    waiting: VecDeque<(u64, u64, T)>,
+    waiting: VecDeque<(u64, u64, usize, T)>,
     /// V3.0 (T1): the estimated card memory of what waits.
     bytes: u64,
+    /// V3.1 (T1, `BOGDY_FENCE_BYTES_UNIQUE`): the objects waiting by identity
+    /// (a COM pointer, never 0), each with how many references to it wait and
+    /// its bytes, counted once in `bytes` however many wait. The same buffer
+    /// retired once per list that named it was counted once per reference:
+    /// "5.83 M objects waiting (~56.6 M MB)" on a 16 GB card (#400).
+    unique: BTreeMap<usize, (u64, u64)>,
     /// Objects that waited here since the start, and lists found out past
     /// [`LONG_OPEN_SUBMISSIONS`] with something waiting.
     held: u64,
@@ -482,7 +505,7 @@ pub(super) struct Waiting<T> {
 
 impl<T> Waiting<T> {
     pub(super) const fn new() -> Self {
-        Waiting { waiting: VecDeque::new(), bytes: 0, held: 0, long_open: 0, long_said: 0 }
+        Waiting { waiting: VecDeque::new(), bytes: 0, unique: BTreeMap::new(), held: 0, long_open: 0, long_said: 0 }
     }
 
     /// `object` is retired with `lists` out: back if none is (the caller
@@ -490,18 +513,39 @@ impl<T> Waiting<T> {
     /// with `bytes` its estimated card memory (V3.0). The next number is
     /// read here, under the owner's lock (see the module's text).
     pub(super) fn hold(&mut self, lists: &Lists, object: T, bytes: u64) -> Option<T> {
+        self.hold_keyed(lists, object, bytes, 0)
+    }
+
+    /// [`Waiting::hold`], with `key` the object's identity (0: none): the
+    /// bytes of an object already waiting under the same key are not counted
+    /// again (V3.1, `BOGDY_FENCE_BYTES_UNIQUE`). Only the count changes:
+    /// what is kept and when it goes are the same.
+    pub(super) fn hold_keyed(&mut self, lists: &Lists, object: T, bytes: u64, key: usize) -> Option<T> {
         if lists.out() == 0 {
             return Some(object);
         }
         self.held += 1;
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.waiting.push_back((lists.next(), bytes, object));
+        if key == 0 {
+            self.bytes = self.bytes.saturating_add(bytes);
+        } else {
+            let entry = self.unique.entry(key).or_insert((0, bytes));
+            if entry.0 == 0 {
+                self.bytes = self.bytes.saturating_add(entry.1);
+            }
+            entry.0 += 1;
+        }
+        self.waiting.push_back((lists.next(), bytes, key, object));
         None
     }
 
     /// V3.0 (T1): the estimated card memory of what waits.
     pub(super) fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// V3.1 (T3): how many objects wait.
+    pub(super) fn len(&self) -> usize {
+        self.waiting.len()
     }
 
     /// Whether nothing waits.
@@ -527,26 +571,40 @@ impl<T> Waiting<T> {
         // back, so the part due is found by a binary search and moved out in
         // one pass into room made once (it runs on the submitting thread,
         // under this lock).
-        let mut n = self.waiting.partition_point(|(next, _, _)| *next <= floor);
+        let mut n = self.waiting.partition_point(|(next, _, _, _)| *next <= floor);
         if batch != 0 {
             n = n.min(batch);
         }
         due.reserve(n);
         let mut gone = 0u64;
-        due.extend(self.waiting.drain(..n).map(|(_, bytes, object)| {
-            gone = gone.saturating_add(bytes);
+        let unique = &mut self.unique;
+        due.extend(self.waiting.drain(..n).map(|(_, bytes, key, object)| {
+            if key == 0 {
+                gone = gone.saturating_add(bytes);
+            } else if let Some(entry) = unique.get_mut(&key) {
+                entry.0 = entry.0.saturating_sub(1);
+                if entry.0 == 0 {
+                    gone = gone.saturating_add(entry.1);
+                    unique.remove(&key);
+                }
+            }
             object
         }));
-        self.bytes = if self.waiting.is_empty() { 0 } else { self.bytes.saturating_sub(gone) };
+        if self.waiting.is_empty() {
+            self.bytes = 0;
+            self.unique.clear();
+        } else {
+            self.bytes = self.bytes.saturating_sub(gone);
+        }
     }
 
     /// V3.0 (T8): runs `f` on everything waiting under a number past `from`
     /// and up to `cut`, oldest first (the quarantine's look, `from` the cut
     /// it evicted before or 0; nothing is taken out).
     pub(super) fn visit_between(&self, from: u64, cut: u64, mut f: impl FnMut(&T)) {
-        let start = self.waiting.partition_point(|(next, _, _)| *next <= from);
-        let end = self.waiting.partition_point(|(next, _, _)| *next <= cut);
-        self.waiting.range(start..end.max(start)).for_each(|(_, _, object)| f(object));
+        let start = self.waiting.partition_point(|(next, _, _, _)| *next <= from);
+        let end = self.waiting.partition_point(|(next, _, _, _)| *next <= cut);
+        self.waiting.range(start..end.max(start)).for_each(|(_, _, _, object)| f(object));
     }
 
     /// At the start of submission `started`, with `oldest` the oldest list
@@ -609,7 +667,15 @@ impl<T> Ledger<T> {
     /// `pressure`: the list given up, its number taken out of the ledger.
     pub(super) fn give_up_early(&mut self, started: u64, pressure: u32, early: Early) -> Option<u64> {
         let oldest = self.lists.oldest();
-        let token = give_up_early(oldest, started, !self.waiting.is_empty(), self.waiting.bytes(), pressure, early)?;
+        let token = give_up_early(
+            oldest,
+            started,
+            !self.waiting.is_empty(),
+            self.waiting.bytes(),
+            self.waiting.len() as u64,
+            pressure,
+            early,
+        )?;
         self.lists.give_up_close(token).then_some(token)
     }
 
@@ -797,7 +863,7 @@ mod tests {
     /// due, and a list opened after it is still waited for.
     #[test]
     fn should_give_up_an_abandoned_list_early_once_its_thread_moved_on_and_the_bytes_alarm() {
-        const EARLY: Early = Early { after: 100, moved_on: 10, alarm_bytes: 1 << 30, pressure: EARLY_PRESSURE, stale: 0 };
+        const EARLY: Early = Early { after: 100, moved_on: 10, alarm_bytes: 1 << 30, pressure: EARLY_PRESSURE, stale: 0, cap_objects: 0 };
         let mut ledger = Ledger::new();
         let (a, b) = (Opener::own(0), Opener::own(1));
         let abandoned = ledger.opened_by(a, Opening::Recording, 1);
@@ -831,7 +897,7 @@ mod tests {
     /// else (the title's long recording) is never given up early.
     #[test]
     fn should_give_up_early_under_pressure_only_a_list_whose_thread_moved_on() {
-        const EARLY: Early = Early { after: 100, moved_on: 4, alarm_bytes: u64::MAX, pressure: EARLY_PRESSURE, stale: 0 };
+        const EARLY: Early = Early { after: 100, moved_on: 4, alarm_bytes: u64::MAX, pressure: EARLY_PRESSURE, stale: 0, cap_objects: 0 };
         let mut ledger = Ledger::new();
         let (keeper, other) = (Opener::own(3), Opener::own(5));
         let long_recording = ledger.opened_by(keeper, Opening::Recording, 0);
@@ -855,7 +921,7 @@ mod tests {
     /// never count as another's moving on, whatever shard they share.
     #[test]
     fn should_count_moving_on_per_thread_not_per_shard() {
-        const EARLY: Early = Early { after: 10, moved_on: 4, alarm_bytes: u64::MAX, pressure: 1, stale: 0 };
+        const EARLY: Early = Early { after: 10, moved_on: 4, alarm_bytes: u64::MAX, pressure: 1, stale: 0, cap_objects: 0 };
         let mut ledger = Ledger::new();
         // Two threads on the same shard (thread 0 and thread 16 of the process).
         let (slow, busy) = (Opener::own(2), Opener::own(2 + SHARDS));
@@ -878,7 +944,7 @@ mod tests {
     /// with a number of its own) are the same recording: never its thread moving on.
     #[test]
     fn should_not_count_the_parts_of_one_recording_as_moving_on() {
-        const EARLY: Early = Early { after: 10, moved_on: 4, alarm_bytes: u64::MAX, pressure: 1, stale: 0 };
+        const EARLY: Early = Early { after: 10, moved_on: 4, alarm_bytes: u64::MAX, pressure: 1, stale: 0, cap_objects: 0 };
         let mut ledger = Ledger::new();
         let t = Opener::own(7);
         let first = ledger.opened_by(t, Opening::Recording, 0);
@@ -917,6 +983,30 @@ mod tests {
         assert_eq!(ledger.give_up_early(past, 2, Early::DEFAULT), Some(kept));
     }
 
+    /// V3.1 (T3) `BOGDY_LIST_FENCE_CAP_OBJECTS`: past the object cap an abandoned list goes
+    /// with no pressure (#400: 5.8 M objects at a lagging level); under it, or with the cap off,
+    /// pressure is still needed; and a claimed list never goes, cap or not.
+    #[test]
+    fn should_give_up_an_abandoned_list_without_pressure_past_the_object_cap() {
+        let cap = Early { cap_objects: 3, ..Early::DEFAULT };
+        let mut ledger = Ledger::new();
+        let t = Opener::own(11);
+        let kept = ledger.opened_by(t, Opening::Recording, 0);
+        for s in 0..EARLY_MOVED_ON {
+            let l = ledger.opened_by(t, Opening::Recording, s);
+            ledger.closed(l);
+        }
+        let past = EARLY_SUBMISSIONS + 1;
+        assert_eq!(ledger.hold("a"), None);
+        assert_eq!(ledger.hold("b"), None);
+        assert_eq!(ledger.give_up_early(past, 0, cap), None, "2 objects, cap 3, no pressure");
+        assert_eq!(ledger.hold("c"), None);
+        assert_eq!(ledger.give_up_early(past, 0, Early { cap_objects: 0, ..cap }), None, "cap off");
+        assert_eq!(ledger.give_up_early(EARLY_SUBMISSIONS, 0, cap), None, "not out long enough");
+        assert_eq!(ledger.give_up_early(past, 0, cap), Some(kept), "3 objects reach the cap");
+        assert_eq!(CAP_OBJECTS, 1_000_000);
+    }
+
     /// fix/v30-fence-batches, the run of 20-12 (03-D): list 16 was out for 42949 submissions at
     /// pressure 2 and its own thread never recorded again. Past `stale` the early path gives it
     /// up without its thread moving on; with `stale` 0 (as before) never; and still never while
@@ -946,6 +1036,34 @@ mod tests {
         assert_eq!(ledger.hold_sized("y", 1), None);
         assert_eq!(ledger.give_up_early(43001 + d.stale, 2, d), Some(again));
         assert_eq!(ledger.due(43002 + d.stale), vec!["y"]);
+    }
+
+    /// V3.1 (T1, `BOGDY_FENCE_BYTES_UNIQUE`): references to one object waiting count its bytes
+    /// once; the bytes go when its last reference goes, not with its first.
+    #[test]
+    fn should_count_the_bytes_of_one_object_once_however_many_references_wait() {
+        let lists = Lists::new();
+        let mut waiting = Waiting::new();
+        let l = lists.opened(Opener::own(0), Opening::Recording, 0);
+        for i in 0..1000u32 {
+            assert!(waiting.hold_keyed(&lists, i, 174 << 20, 0xABC0).is_none());
+        }
+        assert!(waiting.hold_keyed(&lists, 5000, 10 << 20, 0xDEF0).is_none());
+        assert!(waiting.hold(&lists, 6000, 1 << 20).is_none(), "no key: counted as before");
+        assert_eq!(waiting.bytes(), (174 + 10 + 1) << 20, "not 1000 x 174 MB");
+        let young = lists.opened(Opener::own(1), Opening::Recording, 0);
+        assert!(waiting.hold_keyed(&lists, 7000, 174 << 20, 0xABC0).is_none());
+        assert_eq!(waiting.bytes(), (174 + 10 + 1) << 20);
+        lists.closed(l);
+        let mut due = Vec::new();
+        waiting.due_at_most(lists.oldest(), &mut due, 0);
+        assert_eq!(due.len(), 1002);
+        assert_eq!(waiting.bytes(), 174 << 20, "a reference of the young list's still waits");
+        lists.closed(young);
+        due.clear();
+        waiting.due_at_most(lists.oldest(), &mut due, 0);
+        assert_eq!(waiting.bytes(), 0);
+        assert!(waiting.unique.is_empty());
     }
 
     /// fix/v30-fence-batches: what is due goes at most `batch` at a time, oldest first, the
@@ -984,7 +1102,7 @@ mod tests {
     /// given up first can no longer be claimed (the submission must drop it).
     #[test]
     fn should_never_give_up_a_claimed_list_and_refuse_to_claim_a_given_up_one() {
-        const EARLY: Early = Early { after: 10, moved_on: 1, alarm_bytes: u64::MAX, pressure: 1, stale: 0 };
+        const EARLY: Early = Early { after: 10, moved_on: 1, alarm_bytes: u64::MAX, pressure: 1, stale: 0, cap_objects: 0 };
         let mut ledger = Ledger::new();
         let t = Opener::own(11);
         let claimed = ledger.opened_by(t, Opening::Recording, 0);

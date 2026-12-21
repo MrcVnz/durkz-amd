@@ -924,6 +924,44 @@ fn try_layout(
             return Err(Why::NoHeap);
         }
     }
+    // V3.1 (T3) `BOGDY_ALIAS_HEAP_MAX_MB` (512 by default, 0 off): a placed
+    // layout's heaps cut into heaps of at most that many MB, each cut between
+    // runs of members that overlap nothing past them, so every member keeps
+    // its offset within its run and aliases exactly what it aliased before
+    // (idea from vodka-rdna PR #441 / c020da7, Zalthor, GPL-3.0: one DEFAULT
+    // heap of 3,249 MB on a 16 GB card with its memory fragmented was put in
+    // system RAM by WDDM, 7.67 -> 48.92 fps once cut). Tiles keep one heap.
+    let (placed, class_of, moved) = match alias_heap_max_bytes() {
+        max if max != 0 && !tiled => {
+            let alignment_of = |i: usize| ones.get(i).map_or(PAGE as u64, |o| o.alignment);
+            split_heaps(&placed, alignment_of, max)
+        }
+        _ => {
+            let class_of = (0..placed.len()).collect();
+            (placed, class_of, Vec::new())
+        }
+    };
+    let mut offsets = offsets;
+    let mut heap_of: Vec<usize> = ones.iter().map(|o| o.heap).collect();
+    if !moved.is_empty() {
+        // Members of no bytes (in no heap) go to the first heap of their class.
+        for (i, h) in heap_of.iter_mut().enumerate() {
+            match moved.get(i).copied().flatten() {
+                Some((heap, offset)) => {
+                    *h = heap;
+                    offsets[i] = offset;
+                }
+                None => *h = class_of.iter().position(|&c| c == *h).unwrap_or(0),
+            }
+        }
+        if placed.len() > class_of.iter().copied().max().map_or(0, |m| m + 1) {
+            tracing::info!(
+                heaps = placed.len(),
+                max_mb = alias_heap_max_bytes() >> 20,
+                "alias pool: heaps cut to at most the switch's size (BOGDY_ALIAS_HEAP_MAX_MB, 0 = one heap per class)"
+            );
+        }
+    }
     let mut heaps: Vec<ID3D12Heap> = Vec::new();
     let mut held = 0u64;
     for (n, there) in placed.iter().enumerate() {
@@ -932,7 +970,7 @@ fn try_layout(
             SizeInBytes: size,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Alignment: alignment,
-            Flags: flags[n],
+            Flags: flags[class_of[n]],
         };
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
@@ -990,7 +1028,7 @@ fn try_layout(
         .iter()
         .zip(tile_maps)
         .enumerate()
-        .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles }))
+        .map(|(i, (o, tiles))| (o.address, Place { heap: heap_of[i], offset: offsets[i], desc: o.desc, tiles }))
         .collect();
     Ok(Layout { range, placement, heaps, places, released: Vec::new() })
 }
@@ -1110,6 +1148,92 @@ fn tile_layout(
         }
     }
     (offsets, maps, on.len() as u64)
+}
+
+/// V3.1 (T3) `BOGDY_ALIAS_HEAP_MAX_MB`: the most bytes of one alias pool
+/// heap of placed members (512 MB by default; `0`: one heap per class, as
+/// before). Read once, said once.
+fn alias_heap_max_bytes() -> u64 {
+    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let max = parse_alias_heap_max(std::env::var("BOGDY_ALIAS_HEAP_MAX_MB").ok().as_deref());
+        tracing::info!(max_mb = max >> 20, "alias pool: largest placed heap (BOGDY_ALIAS_HEAP_MAX_MB, 0 = no cut)");
+        max
+    })
+}
+
+/// [`alias_heap_max_bytes`]'s rule: MB (0 off; under 64 taken as 64), else 512.
+fn parse_alias_heap_max(raw: Option<&str>) -> u64 {
+    match raw.map(str::trim).and_then(|v| v.parse::<u64>().ok()) {
+        Some(0) => 0,
+        Some(mb) => mb.max(64) << 20,
+        None => ALIAS_HEAP_MAX_MB << 20,
+    }
+}
+
+/// V3.1 (T3): [`alias_heap_max_bytes`]'s default, vodka-rdna PR #441's.
+const ALIAS_HEAP_MAX_MB: u64 = 512;
+
+/// V3.1 (T3): `placed` (per heap class, each member's from, to, index) cut
+/// into heaps of at most `max` bytes where it can be: a heap's members are
+/// taken in offset order in runs that overlap nothing outside them (so two
+/// members that alias stay in one run), and runs go into a heap in order
+/// until the next would pass `max`; a run larger than `max` gets a heap of
+/// its own. In its new heap a run keeps every member's offset relative to the
+/// run's start, which lands on the largest alignment of its members.
+///
+/// Returns the new heaps (same shape, offsets rebased), each new heap's class
+/// (an index into `placed`), and each member's new heap and offset (`None`
+/// for a member in no heap). `alignment_of` gives a member's alignment.
+fn split_heaps(
+    placed: &[Vec<(u64, u64, usize)>],
+    alignment_of: impl Fn(usize) -> u64,
+    max: u64,
+) -> (Vec<Vec<(u64, u64, usize)>>, Vec<usize>, Vec<Option<(usize, u64)>>) {
+    let members = placed.iter().flatten().map(|p| p.2).filter(|&i| i != usize::MAX).max().map_or(0, |m| m + 1);
+    let mut moved: Vec<Option<(usize, u64)>> = vec![None; members];
+    let mut heaps: Vec<Vec<(u64, u64, usize)>> = Vec::new();
+    let mut class_of: Vec<usize> = Vec::new();
+    for (class, there) in placed.iter().enumerate() {
+        let mut sorted = there.clone();
+        sorted.sort_by_key(|p| (p.0, p.1, p.2));
+        // Runs: (start, end, members).
+        let mut runs: Vec<(u64, u64, Vec<(u64, u64, usize)>)> = Vec::new();
+        for p in sorted {
+            match runs.last_mut() {
+                Some(run) if p.0 < run.1 => {
+                    run.1 = run.1.max(p.1);
+                    run.2.push(p);
+                }
+                _ => runs.push((p.0, p.1, vec![p])),
+            }
+        }
+        heaps.push(Vec::new());
+        class_of.push(class);
+        let mut top = 0u64;
+        for (start, end, run) in runs {
+            let alignment = run.iter().map(|p| alignment_of(p.2)).max().unwrap_or(PAGE as u64).max(PAGE as u64);
+            // The run moves by a multiple of its largest alignment, so each member keeps the
+            // alignment it had (a run may start at a member of a smaller alignment than another's).
+            let shift = start % alignment;
+            let mut at = top.saturating_sub(shift).next_multiple_of(alignment) + shift;
+            if top != 0 && at + (end - start) > max {
+                heaps.push(Vec::new());
+                class_of.push(class);
+                at = shift;
+            }
+            let heap = heaps.len() - 1;
+            for (from, to, i) in run {
+                let (from, to) = (from - start + at, to - start + at);
+                heaps[heap].push((from, to, i));
+                if let Some(m) = moved.get_mut(i) {
+                    *m = Some((heap, from));
+                }
+            }
+            top = at + (end - start);
+        }
+    }
+    (heaps, class_of, moved)
 }
 
 /// A member (or its tiles of its own) as [`pack`] lays it out.
@@ -1697,5 +1821,67 @@ mod tiled_layout_tests {
         assert_eq!(reserved_desc(&texture).Alignment, 0);
         let buffer = buffer_desc(1 << 16);
         assert_eq!(reserved_desc(&buffer).Layout, buffer.Layout);
+    }
+}
+
+#[cfg(test)]
+mod split_heap_tests {
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+
+    /// V3.1 (T3) `BOGDY_ALIAS_HEAP_MAX_MB`: the switch's rule.
+    #[test]
+    fn should_parse_the_alias_heap_cap() {
+        assert_eq!(parse_alias_heap_max(None), 512 * MB);
+        assert_eq!(parse_alias_heap_max(Some("x")), 512 * MB);
+        assert_eq!(parse_alias_heap_max(Some(" 0 ")), 0);
+        assert_eq!(parse_alias_heap_max(Some("8")), 64 * MB);
+        assert_eq!(parse_alias_heap_max(Some("1024")), 1024 * MB);
+    }
+
+    /// Runs that overlap stay together and keep their relative offsets; disjoint runs
+    /// fill heaps up to the cap; a run larger than the cap gets a heap of its own.
+    #[test]
+    fn should_cut_heaps_between_runs_and_keep_aliasing() {
+        let placed = vec![
+            vec![
+                (0, 300 * MB, 0),
+                (100 * MB, 200 * MB, 1), // aliases 0
+                (300 * MB, 600 * MB, 2),
+                (600 * MB, 1300 * MB, 3), // larger than the cap
+            ],
+            vec![(0, 10 * MB, 4)],
+        ];
+        let (heaps, class_of, moved) = split_heaps(&placed, |_| PAGE as u64, 512 * MB);
+        assert_eq!(class_of, vec![0, 0, 0, 1]);
+        assert_eq!(moved[0], Some((0, 0)));
+        assert_eq!(moved[1], Some((0, 100 * MB)), "still aliases member 0");
+        assert_eq!(moved[2], Some((1, 0)));
+        assert_eq!(moved[3], Some((2, 0)));
+        assert_eq!(moved[4], Some((3, 0)));
+        for (n, h) in heaps.iter().enumerate().filter(|(n, _)| *n != 2) {
+            assert!(h.iter().map(|p| p.1).max().unwrap_or(0) <= 512 * MB, "heap {n} within the cap");
+        }
+    }
+
+    /// A run that starts at a 64 KB member and holds a 4 MB-aligned one (MSAA) keeps the
+    /// 4 MB member on a 4 MB boundary, in the same heap and in a new one.
+    #[test]
+    fn should_keep_every_member_aligned_when_a_run_moves() {
+        let align = |i: usize| if i == 2 || i == 4 { 4 * MB } else { 64 << 10 };
+        let placed = vec![vec![
+            (0, 100 * MB, 0),
+            (100 * MB + (64 << 10), 112 * MB, 1),
+            (104 * MB, 108 * MB, 2), // aliases 1, 4 MB aligned
+            (112 * MB + (64 << 10), 500 * MB, 3),
+            (300 * MB, 304 * MB, 4), // aliases 3, 4 MB aligned
+        ]];
+        let (_, _, moved) = split_heaps(&placed, align, 512 * MB);
+        for i in 0..5 {
+            let (_, offset) = moved[i].expect("placed");
+            assert_eq!(offset % align(i), 0, "member {i} at {offset:#x}");
+        }
+        assert_eq!(moved[2].unwrap().1 - moved[1].unwrap().1, 4 * MB - (64 << 10), "1 and 2 still alias");
     }
 }

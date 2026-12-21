@@ -299,6 +299,24 @@ static SWITCH_GATE: Mutex<SwitchGate> = Mutex::new(SwitchGate {
     switched_us: 0,
 });
 
+/// [`shutdown`] as a crash ends the process. It runs on a thread of its own
+/// and is waited for only briefly: the thread that crashed may hold a lock
+/// `shutdown` needs, and the crash must not turn into a hang. The pads come
+/// first, so haptics that cannot stop do not keep their motors running.
+pub fn shutdown_after_crash() {
+    const LONGEST: std::time::Duration = std::time::Duration::from_millis(500);
+    let (done, finished) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().name("pad release".into()).spawn(move || {
+        stop_playstation_rumble();
+        #[cfg(windows)]
+        haptics::stop();
+        let _ = done.send(());
+    });
+    if started.is_ok() {
+        let _ = finished.recv_timeout(LONGEST);
+    }
+}
+
 pub(crate) fn note_input(input: LastInput) {
     let offered = input.code();
     let current = LAST_INPUT.load(Ordering::Relaxed);

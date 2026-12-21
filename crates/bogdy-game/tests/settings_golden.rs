@@ -62,7 +62,11 @@ const V30_ROWS: &[&str] = &[
 
 /// V3.0: choices added to a V2.5.0 row, never its default (the upscaler's
 /// 0.72 "high quality"), left out of the comparison.
-const V30_CHOICES: &[&str] = &["Choice { text: \"high quality\", value: 0.72 }, "];
+/// V3.1 C: the frame generator's "bogdy" (experimental, never the default).
+const V30_CHOICES: &[&str] = &[
+    "Choice { text: \"high quality\", value: 0.72 }, ",
+    ", Choice { text: \"bogdy\", value: 4.0 }",
+];
 
 fn without_v30_choices(line: &str) -> String {
     V30_CHOICES.iter().fold(line.to_owned(), |l, c| l.replace(c, ""))

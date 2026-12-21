@@ -291,6 +291,15 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_STACKS_AT_KILL",
     "BOGDY_TITLE_WATCHDOG",
     "BOGDY_SUBMIT_AHEAD",
+    // V3.1 (T1): runtime-only switches.
+    "BOGDY_SUBMIT_AHEAD_AFTER_TDR",
+    "BOGDY_CACHE_PURGE_AFTER_TDR",
+    "BOGDY_FENCE_BYTES_UNIQUE",
+    "BOGDY_RT_DEFER_UNMAP",
+    // V3.1 (T2): RT build switches, the same pipelines.
+    "BOGDY_RT_FULL_TLAS",
+    "BOGDY_RT_SERIAL_BUILDS",
+    "BOGDY_RT_BUILD_STAGE_BARRIER",
     "BOGDY_HIDE_PIPELINE_BANNER",
     "BOGDY_GAME_LANGUAGE",
     "BOGDY_WEATHER_FIX",
@@ -359,6 +368,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_PRIORITY_CLASS",
     // Which recording thread takes which render phase (measured): no pipeline follows from it.
     "BOGDY_SUBRENDER_ORDER",
+    "BOGDY_PHASE_QUEUE_WAIT",
+    "BOGDY_LIGHTING_FIRST",
     "BOGDY_PIPELINE_STUCK_S",
     "BOGDY_DSTORAGE_ADAPTIVE",
     "BOGDY_DSTORAGE_STAGING_MB",
@@ -412,6 +423,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_RT_HOLD_FRAMES",
     "BOGDY_FSR_FG_HOLD_FRAMES",
     "BOGDY_GUARD_RT_DISPATCH",
+    // V3.0 hangs (#323, #342): whether three indirect dispatches run in parts; no pipeline changes.
+    "BOGDY_INDIRECT_SPLIT_V30",
     "BOGDY_RT_SCRATCH_BARRIERS",
     "BOGDY_AMD_LEAVE_OUT_FROGSWATER",
     "BOGDY_UPSCALER_PAUSE_RESET",
@@ -447,6 +460,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // fix/v30-fence-batches: the early path past its stale bound, and what is due let go in batches.
     "BOGDY_LIST_FENCE_EARLY_STALE",
     "BOGDY_LIST_FENCE_RELEASE_BATCH",
+    // V3.1 T3 (VRAM): list fence object cap, alias heap split, placed texture eviction; no pipeline reads them.
+    "BOGDY_LIST_FENCE_CAP_OBJECTS",
+    "BOGDY_ALIAS_HEAP_MAX_MB",
     "BOGDY_HOLD_REAL_BYTES",
     "BOGDY_PRESSURE_REUSABLE",
     "BOGDY_PRESSURE_KEEP_NEAR",
@@ -1249,6 +1265,7 @@ mod tests {
             "BOGDY_RT_HOLD_FRAMES",
             "BOGDY_FSR_FG_HOLD_FRAMES",
             "BOGDY_GUARD_RT_DISPATCH",
+            "BOGDY_INDIRECT_SPLIT_V30",
             "BOGDY_RT_SCRATCH_BARRIERS",
             "BOGDY_AMD_LEAVE_OUT_FROGSWATER",
             "BOGDY_UPSCALER_PAUSE_RESET",
@@ -1280,6 +1297,8 @@ mod tests {
             "BOGDY_MFG_UNLOCKER", "BOGDY_RT", "BOGDY_AMD_GLASS_PREPASS", "VKD3D_CONFIG",
             // V2.8: the guarded RT replacements are other pipelines (a new PREPARE when asked for).
             "BOGDY_RT_HIT_GUARD",
+            // V3.1: PR #403's LOD crossfade programs are added pipelines (a new PREPARE when asked for).
+            "BOGDY_LOD_DEPTH_REJECT",
         ] {
             assert!(with(key).is_none(), "{key} must stay in the identity");
         }

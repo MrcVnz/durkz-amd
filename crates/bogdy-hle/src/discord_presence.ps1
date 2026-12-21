@@ -95,7 +95,7 @@ function New-PresenceActivity([bool]$Artwork, [bool]$Button = $true) {
     $activity = [ordered]@{
         type=0
         details='JUGANDO EN PC - BY BOGDY 6 PC EDITION'
-        state='VIctory Bogdy V3.0'
+        state='VIctory Bogdy V3.1'
         timestamps=@{start=$script:started}
         instance=$false
     }

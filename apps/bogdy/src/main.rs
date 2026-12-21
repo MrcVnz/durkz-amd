@@ -15,6 +15,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod phase_queue;
 mod pieces;
 mod run;
 mod shader;
@@ -250,6 +251,12 @@ enum Command {
         /// capped at 24 (8 on AMD). Low memory can reduce concurrency.
         #[arg(long)]
         jobs: Option<usize>,
+        /// Release step: translate every shader afresh and write this build's
+        /// digest table for this PC's settings to the file. Shipped in
+        /// `shader-digests/` beside the executable, it lets an update keep the
+        /// cached translations whose output did not change.
+        #[arg(long)]
+        digests: Option<PathBuf>,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -430,12 +437,13 @@ fn command(command: Command) -> Result<()> {
             pipelines,
             prepare_mode,
             jobs,
+            digests,
         } => {
             use translate::PrepareMode;
             // Include the faulting module in the launcher's current-run diagnostics.
             bogdy_loader::report_unhandled_crashes();
             let mode = prepare_mode.unwrap_or(if pipelines { PrepareMode::Full } else { PrepareMode::Fast });
-            translate::prepare_shaders(paths, mode, jobs)
+            translate::prepare_shaders(paths, mode, jobs, digests)
         }
         Command::Run {
             exe,
@@ -507,7 +515,7 @@ fn prepare() -> Result<()> {
         Some(m) if m.eq_ignore_ascii_case("balanced") => translate::PrepareMode::Balanced,
         _ => translate::PrepareMode::Full,
     };
-    translate::prepare_shaders(Vec::new(), mode, None)?;
+    translate::prepare_shaders(Vec::new(), mode, None, None)?;
     let done = bogdy_hle::modules::d3d12x::prepare_offline(|made, of| println!("prepare      {made} / {of} made"))
         .map_err(anyhow::Error::msg)?;
     println!(

@@ -62,7 +62,9 @@ impl Intensity {
 /// - `Strong` returns `effect` unchanged.
 /// - `Off` returns `[0; 11]` so the pad loop releases any active trigger (`0x05`).
 /// - `Medium` and `Weak` scale each active zone's 1..=8 strength while keeping
-///   every active zone >= 1 so active effects never accidentally latch at 0.
+///   every active zone >= 1. A vibration's zone of 2 or more stays >= 2: an
+///   amplitude of 1 is sent as 0, and a vibration with 0 in every zone
+///   latches as stiff resistance on the pad.
 pub(super) fn scale_encoded(mut effect: [u8; 11], intensity: Intensity) -> [u8; 11] {
     if intensity == Intensity::Strong || effect[0] == 0 {
         return effect;
@@ -78,7 +80,8 @@ pub(super) fn scale_encoded(mut effect: [u8; 11], intensity: Intensity) -> [u8; 
             for zone in 0..10 {
                 if active & (1u16 << zone) != 0 {
                     let s = (((packed >> (3 * zone)) & 7) as u8) + 1;
-                    let next = intensity.scale_strength(s);
+                    let least = if effect[0] == 0x26 { s.min(2) } else { 1 };
+                    let next = intensity.scale_strength(s).max(least);
                     scaled |= u32::from(next.saturating_sub(1) & 7) << (3 * zone);
                 }
             }
@@ -385,12 +388,32 @@ mod tests {
         assert_eq!(&med[1..3], &vib[1..3]);
         assert_eq!(med[9], 42);
         let med_packed = u32::from_le_bytes(med[3..7].try_into().unwrap());
-        assert_eq!((med_packed >> 21) & 7, 0); // strength 2 -> 1 (encoded 0)
+        assert_eq!((med_packed >> 21) & 7, 1); // a vibration of 2 stays 2 (encoded 1)
         assert_eq!((med_packed >> 24) & 7, 4); // strength 8 -> 5 (encoded 4)
 
         let weak = scale_encoded(vib, Intensity::Weak);
         let weak_packed = u32::from_le_bytes(weak[3..7].try_into().unwrap());
-        assert_eq!((weak_packed >> 21) & 7, 0); // active zone stays >= 1
+        assert_eq!((weak_packed >> 21) & 7, 1); // a vibration of 2 stays 2 (encoded 1)
         assert_eq!((weak_packed >> 24) & 7, 2); // strength 8 -> 3 (encoded 2)
+    }
+
+    /// A vibration the title sends with force never loses all of it, which
+    /// the pad would hold as stiff resistance; resistance may go to 1.
+    #[test]
+    fn a_weaker_vibration_never_latches() {
+        let packed = |e: [u8; 11]| u32::from_le_bytes(e[3..7].try_into().unwrap());
+        for intensity in [Intensity::Strong, Intensity::Medium, Intensity::Weak] {
+            for amplitude in 2..=8 {
+                let effect = encode(Trigger::Vibration { position: 0, amplitude, frequency: 40 });
+                let scaled = scale_encoded(effect, intensity);
+                assert_eq!(scaled[..3], effect[..3]);
+                for zone in 0..10 {
+                    let force = (packed(scaled) >> (3 * zone)) & 7;
+                    assert!((1..u32::from(amplitude)).contains(&force));
+                }
+            }
+        }
+        let feedback = encode(Trigger::Feedback { position: 0, strength: 2 });
+        assert_eq!(packed(scale_encoded(feedback, Intensity::Weak)), 0);
     }
 }

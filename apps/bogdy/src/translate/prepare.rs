@@ -426,7 +426,12 @@ fn preparation_device<H>(
     open_host(pipelines, make_device)
 }
 
-pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usize>) -> Result<()> {
+pub fn prepare_shaders(
+    paths: Vec<PathBuf>,
+    mode: PrepareMode,
+    jobs: Option<usize>,
+    digests: Option<PathBuf>,
+) -> Result<()> {
     let failures_before = bogdy_gpu::shader_cache::store_failures();
     let pipelines = mode != PrepareMode::Fast;
     let paths = crate::default_paths(paths)?;
@@ -434,6 +439,9 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     bogdy_hle::settings::prepare_screen_effects(&settings_path(&cfg, &paths));
     let cache_dir = cfg.cache_subdir("shaders")?;
     d3d12x::use_shader_cache(cache_dir.clone());
+    if digests.is_some() {
+        bogdy_gpu::shader_cache::record_digests();
+    }
     d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     let device = preparation_device(mode, d3d12x::prepare_host_for_cache, bogdy_gpu::shader_cache::pipeline_host)?
         .map(|h| (h, host::stub_ps()));
@@ -577,6 +585,11 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
         s.pipelines,
         s.skipped,
     );
+    if let Some(path) = &digests {
+        let n = bogdy_gpu::shader_cache::write_digests(path)
+            .map_err(|e| anyhow::anyhow!("writing {}: {e}", path.display()))?;
+        println!("digests      {n} programs in {}", path.display());
+    }
     // A usable shader in this process is not a warm entry for the next
     // launch. Finish all work and preserve the summary before failing.
     let failures = bogdy_gpu::shader_cache::store_failures().saturating_sub(failures_before);

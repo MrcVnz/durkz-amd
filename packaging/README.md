@@ -1,4 +1,4 @@
-# VIctory Bogdy V3.0
+# VIctory Bogdy V3.1
 
 ## Español
 
@@ -13,8 +13,7 @@
 
 Necesitas Windows x64, un procesador con AVX2/BMI2/FMA, tu propia instalación autorizada del juego,
 [PowerShell 7](https://aka.ms/powershell-release?tag=stable) y el
-[Visual C++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe). AMD Radeon está probado;
-NVIDIA es experimental. Registros: `%LOCALAPPDATA%\VIctoryBogdy\amd-preload-v1\logs`.
+[Visual C++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe). Solo AMD Radeon. Registros: `%LOCALAPPDATA%\VIctoryBogdy\amd-preload-v1\logs`.
 
 **Linux (experimental, sin probar):** arranque por terminal con Proton, ver `linux/README.md`.
 
@@ -34,8 +33,7 @@ Licencias: `LICENSE` (GPL-3.0-only, GNU GPL version 3), `NOTICE.md`, `THIRD_PART
 
 You need Windows x64, a CPU with AVX2/BMI2/FMA, your own authorized game installation,
 [PowerShell 7](https://aka.ms/powershell-release?tag=stable) and the
-[x64 Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). AMD Radeon is tested;
-NVIDIA is experimental. Logs: `%LOCALAPPDATA%\VIctoryBogdy\amd-preload-v1\logs`.
+[x64 Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). AMD Radeon only. Logs: `%LOCALAPPDATA%\VIctoryBogdy\amd-preload-v1\logs`.
 
 **Linux (experimental, untested):** started from a terminal with Proton, see `linux/README.md`.
 

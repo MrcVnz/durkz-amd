@@ -4,7 +4,81 @@ All notable changes to VIctory Bogdy. Credits for the programs this one is based
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.
 
-## [3.0.0] - Unreleased
+## [Unreleased]
+
+## [3.1.0] - 2026-12-21
+
+AMD only. A steadier and smoother V3.0: same average fps and VRAM, fewer stutters. Measured on one PC (RX 9060 XT)
+against V3.0.0, indicative only: 1% low +24%, frames of 65 ms or more -61%; average fps and VRAM the same.
+Nothing in this release lowers textures, mips, LOD, draw distance, shadows, ray tracing, sharpness or FSR.
+
+### Fixed (stability)
+
+- Start-up hangs: the render job ring waits for room instead of dropping a job (BOGDY_PHASE_QUEUE_WAIT, on; a
+  wait still going is written to the log every few seconds). After Jarvis 5ef57496.
+- After a device loss (TDR) the next start clears the pipeline cache entries written in the last 3 minutes and
+  pack-v1.bin (BOGDY_CACHE_PURGE_AFTER_TDR, on), and that one start runs without submit-ahead
+  (BOGDY_SUBMIT_AHEAD_AFTER_TDR=keep keeps it). BOGDY_SUBMIT_AHEAD=0 in the settings file is now obeyed.
+- DRED reports name the programs of a list outside the failed submission (PR #399).
+- The list fence counts each waiting object's MB once (the log said "~56.6 M MB", #400).
+
+### Fixed (VRAM)
+
+- The list fence lets go of abandoned lists past one million objects (BOGDY_LIST_FENCE_CAP_OBJECTS), not only
+  under memory pressure.
+- Alias pool heaps are cut into pieces of at most 512 MB (BOGDY_ALIAS_HEAP_MAX_MB; idea from vodka-rdna
+  PR #441), keeping every member on its own alignment.
+- BOGDY_DEFER_UPSCALER_RESET on by default: changing the upscaler in F10 no longer swells the alias pool; the
+  change applies at the next start.
+
+### Added (experimental, off by default)
+
+- Frame generator "Bogdy (experimental)" (rame_generator = bogdy): FSR's 2x plus the engine's own frames for
+  3x/4x. Off unless chosen. Under a 30 fps base it goes to 2x with FSR and back over 33. Can show artifacts on
+  edges and the HUD and does not lower input latency.
+- BOGDY_LIGHTING_FIRST, BOGDY_RT_DEFER_UNMAP, BOGDY_RT_FULL_TLAS (after vodka c7ea370),
+  BOGDY_RT_SERIAL_BUILDS, BOGDY_RT_BUILD_STAGE_BARRIER (idea from vodka-rdna #394), BOGDY_MESH_CONSERVATIVE
+  (PR #334) and BOGDY_LOD_DEPTH_REJECT (PR #403): A/B switches for RDNA3/RDNA2 hangs and stutters, all off.
+
+Credits for every port are in NOTICE.md (vodka, vodka-rdna, Jarvis, Whiskey, and the authors of PRs #399, #349,
+#338, #115, #106, #108, #112, #403 and #334). The details follow.
+### Fixed (diagnostics)
+
+- With `BOGDY_D3D12_DRED=1`, the report of a device removal names the program of each command near where the card stopped, also in a list of an earlier submission. A removal found while checking fences (#342's crash-3, -5 and -6) has no submission's lists at hand, so the report said "no marker" for every command. Nothing changes when DRED is off. RUNTIME_ONLY (no new PREPARE).
+### Added (A/B switch, default unchanged)
+
+- `BOGDY_INDIRECT_SPLIT_V30=0`/`off`: the three indirect dispatches V3.0 runs in parts (trail map `0f303afc7d91c03a`, scattering `1a90e86251be0059` and `731a39171b568298`) run as the title made them, as in V2.7. For the hangs about 30 s after start (#323, #342): in their logs the GPU stops at an `ExecuteIndirect` under a second after the first of them runs in parts. Not tested on hardware. RUNTIME_ONLY (no new PREPARE).
+### Added
+
+- Updates keep the translated shaders whose output did not change. On a cache miss the engine looks for the
+  entry of one of the last three builds this PC used (`shader-builds.txt` in the shader cache folder) and keeps
+  it when the digest table shipped with the release (`shader-digests\*.vsd` beside the executable) names the
+  same output for that program; only the programs whose output changed are translated again. The table is made
+  at release time with `victory-amd.exe prepare-shaders <game> --digests <file>` (same executable, same switches
+  as a start) and packed with `PACKAGE_AMD.ps1 -ShaderDigests <folder>`; it holds only hashes. Without a table
+  for the build and the PC's settings, or for a program it does not name, nothing changes. Idea from vodka's
+  per-profile output digests (skuza-oss/vodka v0.7.7); own implementation. The first update with this still
+  translates once: earlier builds did not note their identity.
+
+### Fixed (PlayStation pads, PR #115 by OddPenguin)
+
+- PlayStation pads: a vibration or trigger report that did not reach the pad is sent again, after a pause that grows while the pad takes none. A lost "stop" left the motors running until the next vibration.
+- DualSense: a weak trigger vibration at medium or weak strength no longer becomes a stiff trigger.
+- A crash stops the pad's motors and frees its triggers, as a normal exit does.
+
+### Fixed (F9 panel in Spanish, PR #106 by Katana)
+
+- In Spanish, the F9 performance panel no longer shows English words: the VRAM target and DXGI budget, the render size, the frame generation rate, the VRAM pool legend and the "made in play" and "compiling" values come from the catalog. English is unchanged. Five catalog keys nothing read are removed. The Frame Warp lines of the PR are left out: V3.x has no Frame Warp.
+
+### Added (French, PRs #108 and #112 by Katana)
+
+- French catalog for the engine overlay and menus (locales/fr.json, fr-FR/BE/CA/CH); `language` takes `fr`; thousands are split with a space. The launcher test of #112 is not carried: V3.0 has no launcher offer table.
+
+### Added (opt-in, default unchanged)
+
+- `BOGDY_LOD_DEPTH_REJECT=1`: the AMD set adds the 13 LOD crossfade pixel programs of PR #403 (DominickDuh, #303), which drop the dither's pixels by a depth reject instead of `discard` (RX 7000 hangs in these draws). Off by default because the author warns very thin distant detail may draw slightly thicker. Identity: asks for a new PREPARE when turned on.
+
+## [3.0.0] - 2026-12-20
 
 3.0.0 also carries every change listed under 2.8.0, which was never released on its own. AMD only.
 

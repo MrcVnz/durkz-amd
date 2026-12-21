@@ -1247,6 +1247,12 @@ pub(crate) fn removal_note() -> String {
     blobs::removal_note()
 }
 
+/// V3.1 (T1): a device removal marks the cache's recent entries for the next
+/// start (`blobs::note_removal`, `BOGDY_CACHE_PURGE_AFTER_TDR`).
+pub(crate) fn note_removal() {
+    blobs::note_removal();
+}
+
 /// `dump` prints every thread's stack (`bogdy_loader::dump_stacks`); the
 /// stall observer calls it once a run, at its second report of a stall
 /// (`crate::stall`).
