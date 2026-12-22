@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 
 /// The switch: `0`, `off`, `false` or `no` turn the pack off.
 pub(super) const SWITCH: &str = "BOGDY_PIPELINE_PACK";
-const FILE_NAME: &str = "pack-v1.bin";
+pub(super) const FILE_NAME: &str = "pack-v1.bin";
 const LOCK_NAME: &str = "pack-v1.lock";
 const FILE_MAGIC: &[u8; 8] = b"VICPACK1";
 const VERSION: u32 = 1;

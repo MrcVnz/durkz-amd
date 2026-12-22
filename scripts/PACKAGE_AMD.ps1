@@ -18,6 +18,9 @@ param(
     [string]$Sdl3License,
     # Optional Bogdy Menu build: a folder with mods\ (and its own licenses\ notes).
     [string]$MenuDirectory,
+    # Optional: a folder of digest tables (*.vsd) written by this same victory-amd.exe with
+    # `prepare-shaders --digests`, shipped as shader-digests\ so an update keeps unchanged translations.
+    [string]$ShaderDigests,
     [string]$OutDirectory,
     # A sane upper bound: the package is the program, ~330 shaders and a few dozen other files.
     [ValidateRange(50, 5000)][int]$MaxFiles = 800,
@@ -105,6 +108,12 @@ foreach ($name in 'README.md', 'JUGAR.cmd', 'PLAY.cmd', 'PREPARAR.cmd') {
     Assert-File (Join-Path $packaging $name); Copy-Item -LiteralPath (Join-Path $packaging $name) -Destination $package
 }
 Copy-Item -LiteralPath (Join-Path $packaging 'licenses') -Destination (Join-Path $package 'licenses') -Recurse
+if ($ShaderDigests) {
+    $tables = @(Get-ChildItem -LiteralPath $ShaderDigests -Filter '*.vsd' -File)
+    if (!$tables.Count) { throw "No *.vsd digest table in $ShaderDigests" }
+    New-Item -ItemType Directory -Force (Join-Path $package 'shader-digests') | Out-Null
+    $tables | Copy-Item -Destination (Join-Path $package 'shader-digests')
+}
 if ($MenuDirectory) {
     $mods = Join-Path $MenuDirectory 'mods'
     if (!(Test-Path -LiteralPath $mods -PathType Container)) { throw "Missing: $mods" }

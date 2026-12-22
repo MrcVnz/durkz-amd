@@ -12,13 +12,21 @@
 //! atomically. An unreadable entry is translated again, and a failed
 //! write leaves the translation usable by its caller.
 //!
+//! An update keeps the translations it would make the same: on a miss, the
+//! entry of an earlier build of this PC (`shader-builds.txt`, [`previous_builds`])
+//! is reused when the digest table shipped with this build
+//! (`shader-digests/*.vsd` beside the executable, written by
+//! `prepare-shaders --digests`, [`Digests`]) names the same output for that
+//! program. Without a table for this build, or for a program it does not name
+//! or names with another output, the program is translated again, as before.
+//!
 //! The entry is our own encoding of [`HostShader`]: a field added to it
 //! must be added to `encode` and `decode` too (entries of older builds
-//! are ignored anyway).
+//! are ignored anyway, and a changed encoding changes the digests).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Once, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, Once, OnceLock};
 
 use bogdy_pipeline::{Cache, CacheKey};
 use bogdy_shader::emit::{HostShader, StaticSampler, Strips, UserData};
@@ -32,6 +40,8 @@ struct ShaderCache {
     hits: AtomicU64,
     misses: AtomicU64,
     store_failures: AtomicU64,
+    /// Hits that are an earlier build's entry the digest table vouched for.
+    carried: AtomicU64,
     warn_open: Once,
     warn_write: Once,
 }
@@ -43,6 +53,7 @@ impl ShaderCache {
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             store_failures: AtomicU64::new(0),
+            carried: AtomicU64::new(0),
             warn_open: Once::new(),
             warn_write: Once::new(),
         }
@@ -138,8 +149,9 @@ pub fn stats() -> (u64, u64) {
 
 /// What identifies this translator: the BLAKE3 of its sources
 /// (`bogdy_shader::sources`: the rules by hash are not among them, each
-/// program's key takes its own, [`translation_key`]), of this file (the entries' encoding), of
-/// the package version, and of the translation settings it runs with (the loop limit, the view heap's null slot and the
+/// program's key takes its own, [`translation_key`]), of this file (the entries' encoding)
+/// (not of the package version: a release that leaves the translator alone keeps the
+/// cache), and of the translation settings it runs with (the loop limit, the view heap's null slot and the
 /// end of the title's slots there, the clean-up passes, and every
 /// `BOGDY_` switch a translation reads, `bogdy_shader::SWITCHES`).
 /// Feeds a Rust source file into `hash` with comments (`//...`, `/*...*/`) and
@@ -363,9 +375,14 @@ fn variant_id(quad: bool) -> &'static str {
 }
 
 fn translation_key(container: &[u8], quad: bool, strips: Strips) -> CacheKey {
+    translation_key_of(build(), container, quad, strips)
+}
+
+/// [`translation_key`] for the translator `build`.
+fn translation_key_of(build: &[u8; 32], container: &[u8], quad: bool, strips: Strips) -> CacheKey {
     cache_key(
         variant_id(quad),
-        build(),
+        build,
         bogdy_shader::emit::host_uses_wave32(),
         bogdy_shader::emit::differs_by_diagnostics(container),
         &postfx_key(bogdy_shader::emit::rules_for(container), strips),
@@ -388,9 +405,20 @@ fn translation(
     // including an unreadable entry, or when no cache is available.
     let strips = postfx_strips(container);
     let translate = |c: &[u8]| bogdy_shader::emit::with_postfx_strips(strips, || translate(c));
-    let out = CACHE.cached(
+    let old_key = |old: &[u8; 32]| translation_key_of(old, container, quad, strips);
+    // The program's name in a digest table: its key with no build in it.
+    let entry_id = || short(translation_key_of(&[0; 32], container, quad, strips).as_bytes());
+    let carry = CACHE.disk.get().map(|cache| CarryOver {
+        previous: previous_builds(cache),
+        table: digests(),
+        old_key: &old_key,
+        entry_id: &entry_id,
+        fresh: RECORDING.load(Ordering::Relaxed),
+    });
+    let out = CACHE.cached_with(
         container,
         || translation_key(container, quad, strips),
+        carry,
         translate,
     );
     if strips.any() {
@@ -582,10 +610,24 @@ impl ShaderCache {
         read_shader(&cache.path_for(&key), &key).map(|shader| shader.dxil)
     }
 
+    #[cfg(test)]
     fn cached(
         &self,
         container: &[u8],
         key: impl FnOnce() -> CacheKey,
+        translate: impl FnOnce(&[u8]) -> Result<HostShader, String>,
+    ) -> Result<HostShader, String> {
+        self.cached_with(container, key, None, translate)
+    }
+
+    /// [`Self::cached`], reusing on a miss an earlier build's entry that `carry`'s
+    /// table vouches for, or with `carry.fresh` translating afresh and noting
+    /// the digest.
+    fn cached_with(
+        &self,
+        container: &[u8],
+        key: impl FnOnce() -> CacheKey,
+        carry: Option<CarryOver<'_>>,
         translate: impl FnOnce(&[u8]) -> Result<HostShader, String>,
     ) -> Result<HostShader, String> {
         let Some(cache) = self.disk.get() else {
@@ -593,20 +635,42 @@ impl ShaderCache {
         };
         let key = key();
         let path = cache.path_for(&key);
-        if let Some(shader) = read_shader(&path, &key) {
+        let fresh = carry.as_ref().is_some_and(|c| c.fresh);
+        if !fresh && let Some(shader) = read_shader(&path, &key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
             tracing::trace!(path = %path.display(), "shader cache: from the cache");
             return Ok(shader);
         }
-        // Adapted from Whiskey v0.1.1 by @frizzynero (nerofrizzy), GPL-3.0-or-later.
-        // A write error must never make the runtime's OnceLock retain a failed
-        // translation, or keep offline preparation from checking the pipeline.
-        let shader = translate(container)?;
-        self.misses.fetch_add(1, Ordering::Relaxed);
+        let reused = carry
+            .as_ref()
+            .filter(|_| !fresh)
+            .and_then(|c| c.reuse(cache));
+        let shader = match reused {
+            Some(shader) => {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                if self.carried.fetch_add(1, Ordering::Relaxed) == 0 {
+                    tracing::info!(
+                        "shader cache: translations of an earlier build with the same output kept (digest table)"
+                    );
+                }
+                shader
+            }
+            None => {
+                // Adapted from Whiskey v0.1.1 by @frizzynero (nerofrizzy), GPL-3.0-or-later.
+                // A write error must never make the runtime's OnceLock retain a failed
+                // translation, or keep offline preparation from checking the pipeline.
+                let shader = translate(container)?;
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                shader
+            }
+        };
         let bytes = {
             let _zone = bogdy_tracy::zone!("shader cache: encode");
             encode(&key, &shader)
         };
+        if fresh && let (Some(c), Some(digest)) = (&carry, payload_digest(&bytes)) {
+            lock(&RECORDED).push(((c.entry_id)(), digest));
+        }
         if let Err(error) = crate::shader_pack::store(cache, &key, &bytes) {
             self.store_failures.fetch_add(1, Ordering::Relaxed);
             self.warn_write.call_once(|| {
@@ -620,6 +684,209 @@ impl ShaderCache {
             tracing::trace!(path = %path.display(), "shader cache: translated and cached");
         }
         Ok(shader)
+    }
+}
+
+/// What a miss may reuse from earlier builds of this PC.
+struct CarryOver<'a> {
+    /// Earlier builds whose entries this cache may hold, newest first.
+    previous: &'a [[u8; 32]],
+    /// This build's digest table for this PC, if it ships one.
+    table: Option<&'a Digests>,
+    /// The program's key under an earlier build.
+    old_key: &'a dyn Fn(&[u8; 32]) -> CacheKey,
+    /// The program's name in the table.
+    entry_id: &'a dyn Fn() -> [u8; 16],
+    /// Translate afresh and note the digest ([`record_digests`]).
+    fresh: bool,
+}
+
+impl CarryOver<'_> {
+    /// The newest earlier entry whose output the table names for this program.
+    fn reuse(&self, cache: &Cache) -> Option<HostShader> {
+        let want = self.table?.get(&(self.entry_id)())?;
+        self.previous.iter().find_map(|old| {
+            let key = (self.old_key)(old);
+            let path = cache.path_for(&key);
+            let bytes = crate::shader_pack::read(&path, &key)?;
+            let shader = decode(&key, &bytes)?;
+            let same = payload_digest(&bytes) == Some(want);
+            tracing::trace!(path = %path.display(), same, "shader cache: entry of an earlier build");
+            same.then_some(shader)
+        })
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn short(bytes: &[u8]) -> [u8; 16] {
+    let hash = blake3::hash(bytes);
+    hash.as_bytes()[..16].try_into().expect("16 of 32 bytes")
+}
+
+/// The digest of an entry's translation: its bytes without the trailing
+/// digest that binds them to their key, so the same translation has the same
+/// digest under every build.
+fn payload_digest(entry: &[u8]) -> Option<[u8; 16]> {
+    let (body, _) = entry.split_last_chunk::<{ blake3::OUT_LEN }>()?;
+    Some(short(body))
+}
+
+/// The builds this cache has served, in the cache's folder, newest first.
+const BUILDS_FILE: &str = "shader-builds.txt";
+/// How many earlier builds a miss looks at.
+const PREVIOUS_BUILDS: usize = 3;
+
+/// The earlier builds this cache served (read once; this build is noted as the newest).
+fn previous_builds(cache: &Cache) -> &'static [[u8; 32]] {
+    static PREVIOUS: OnceLock<Vec<[u8; 32]>> = OnceLock::new();
+    PREVIOUS.get_or_init(|| note_build(cache.root(), build()))
+}
+
+/// Notes `current` as the newest build in `dir`'s list and returns the others,
+/// newest first. A list that cannot be read or written is only a lost shortcut.
+fn note_build(dir: &Path, current: &[u8; 32]) -> Vec<[u8; 32]> {
+    let path = dir.join(BUILDS_FILE);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut previous: Vec<[u8; 32]> = text
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let mut b = [0; 32];
+            (l.len() == 64 && l.is_ascii()).then_some(())?;
+            for (i, byte) in b.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&l[i * 2..i * 2 + 2], 16).ok()?;
+            }
+            Some(b)
+        })
+        .filter(|b| b != current)
+        .collect();
+    previous.dedup();
+    previous.truncate(PREVIOUS_BUILDS);
+    let mut out = String::new();
+    for b in std::iter::once(current).chain(&previous) {
+        out.push_str(&blake3::Hash::from_bytes(*b).to_hex());
+        out.push('\n');
+    }
+    if out != text {
+        let tmp = dir.join(format!("{BUILDS_FILE}.{}.tmp", std::process::id()));
+        let written = std::fs::write(&tmp, &out).and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::debug!(%error, "shader cache: list of builds not written");
+        }
+    }
+    previous
+}
+
+/// `prepare-shaders --digests`: translate afresh and note each output's digest.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+static RECORDED: Mutex<Vec<([u8; 16], [u8; 16])>> = Mutex::new(Vec::new());
+
+/// From now on, translates every program afresh (the cache is still written)
+/// and notes its output's digest for [`write_digests`].
+pub fn record_digests() {
+    RECORDING.store(true, Ordering::Relaxed);
+}
+
+/// Writes the digests noted since [`record_digests`] as this build's table for
+/// this PC's settings (ship it in `shader-digests/` beside the executable);
+/// returns how many programs it names.
+pub fn write_digests(path: &Path) -> std::io::Result<usize> {
+    let table = Digests::new(std::mem::take(&mut *lock(&RECORDED)));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, table.to_bytes(build()))?;
+    Ok(table.entries.len())
+}
+
+/// This build's digest table for this PC, if one beside the executable is for it.
+fn digests() -> Option<&'static Digests> {
+    static TABLE: OnceLock<Option<Digests>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            let dir = std::env::current_exe().ok()?.with_file_name("shader-digests");
+            let table = Digests::find(&dir, build());
+            match &table {
+                Some(t) => tracing::info!(programs = t.entries.len(), "shader cache: digest table for this build"),
+                None => tracing::debug!(dir = %dir.display(), "shader cache: no digest table for this build and PC"),
+            }
+            table
+        })
+        .as_ref()
+}
+
+const TABLE_MAGIC: &[u8; 4] = b"VSD1";
+
+/// A build's digest table: for one translator and its settings ([`build`]),
+/// the digest of each program's translation ([`payload_digest`]), sorted by
+/// program. It names only hashes, nothing of the title.
+#[derive(Debug, PartialEq)]
+struct Digests {
+    entries: Vec<([u8; 16], [u8; 16])>,
+}
+
+impl Digests {
+    /// Sorted; a program noted with two outputs (it should not be) is left out.
+    fn new(mut entries: Vec<([u8; 16], [u8; 16])>) -> Self {
+        entries.sort_unstable();
+        entries.dedup();
+        let mut kept = Vec::with_capacity(entries.len());
+        for run in entries.chunk_by(|a, b| a.0 == b.0) {
+            if let [one] = run {
+                kept.push(*one);
+            }
+        }
+        Digests { entries: kept }
+    }
+
+    fn to_bytes(&self, build: &[u8; 32]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(40 + self.entries.len() * 32);
+        out.extend_from_slice(TABLE_MAGIC);
+        out.extend_from_slice(build);
+        out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
+        for (id, digest) in &self.entries {
+            out.extend_from_slice(id);
+            out.extend_from_slice(digest);
+        }
+        out
+    }
+
+    /// The table in `bytes` if it is whole, sorted and for `build`.
+    fn parse(bytes: &[u8], build: &[u8; 32]) -> Option<Self> {
+        let rest = bytes.strip_prefix(TABLE_MAGIC)?;
+        let (made_by, rest) = rest.split_first_chunk::<32>()?;
+        let (count, rest) = rest.split_first_chunk::<4>()?;
+        if made_by != build
+            || rest.len() != (u32::from_le_bytes(*count) as usize).checked_mul(32)?
+        {
+            return None;
+        }
+        let entries: Vec<([u8; 16], [u8; 16])> = rest
+            .chunks_exact(32)
+            .map(|e| (e[..16].try_into().unwrap(), e[16..].try_into().unwrap()))
+            .collect();
+        entries
+            .windows(2)
+            .all(|w| w[0].0 < w[1].0)
+            .then_some(Digests { entries })
+    }
+
+    /// The first table in `dir` for `build`.
+    fn find(dir: &Path, build: &[u8; 32]) -> Option<Self> {
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "vsd"))
+            .find_map(|e| Self::parse(&std::fs::read(e.path()).ok()?, build))
+    }
+
+    fn get(&self, id: &[u8; 16]) -> Option<[u8; 16]> {
+        let i = self.entries.binary_search_by(|e| e.0.cmp(id)).ok()?;
+        Some(self.entries[i].1)
     }
 }
 
@@ -919,6 +1186,141 @@ mod tests {
             constant_reads: vec![(1, 2, 3, 4)],
             slot_views: vec![(2, 1)],
         }
+    }
+
+    /// A key like [`Fixture::key`] under the build `build`.
+    fn key_of(build: &[u8; 32]) -> CacheKey {
+        cache_key(
+            variant_id(false),
+            build,
+            true,
+            false,
+            &[7; 32],
+            b"container",
+        )
+    }
+
+    #[test]
+    fn an_update_keeps_earlier_entries_only_with_the_same_output() {
+        let fixture = Fixture::new("carry");
+        let cache = &fixture.cache;
+        let disk = cache.disk.get().unwrap();
+        let runs = AtomicU64::new(0);
+        let translate = |_: &[u8]| {
+            runs.fetch_add(1, Ordering::Relaxed);
+            Ok(shader())
+        };
+        let entry_id = || [5; 16];
+        let old_key = |b: &[u8; 32]| key_of(b);
+        let get = |table: Option<&Digests>, fresh: bool| {
+            let carry = CarryOver {
+                previous: &[[1; 32], [2; 32]],
+                table,
+                old_key: &old_key,
+                entry_id: &entry_id,
+                fresh,
+            };
+            cache.cached_with(b"container", Fixture::key, Some(carry), translate)
+        };
+        // Build [2; 32] cached it; the current build is [3; 32].
+        let old = key_of(&[2; 32]);
+        let entry = encode(&old, &shader());
+        disk.store(&old, &entry).unwrap();
+        let digest = payload_digest(&entry).unwrap();
+        assert_eq!(
+            digest,
+            payload_digest(&encode(&Fixture::key(), &shader())).unwrap(),
+            "same under every key"
+        );
+
+        // No table, or one naming another output or not naming it: translated.
+        let other = Digests::new(vec![([5; 16], [0; 16])]);
+        let unnamed = Digests::new(vec![([6; 16], digest)]);
+        for table in [None, Some(&other), Some(&unnamed)] {
+            let _ = std::fs::remove_file(&fixture.path);
+            assert_eq!(get(table, false).unwrap(), shader());
+        }
+        assert_eq!(runs.load(Ordering::Relaxed), 3);
+        assert_eq!(cache.carried.load(Ordering::Relaxed), 0);
+
+        // One naming the same output: the entry is kept under the new key.
+        let _ = std::fs::remove_file(&fixture.path);
+        let right = Digests::new(vec![([5; 16], digest)]);
+        assert_eq!(get(Some(&right), false).unwrap(), shader());
+        assert_eq!(runs.load(Ordering::Relaxed), 3, "kept without translating");
+        assert_eq!(cache.carried.load(Ordering::Relaxed), 1);
+        assert_eq!(cache.cached_dxil(Fixture::key), Some(shader().dxil));
+
+        // A damaged earlier entry is never kept.
+        let _ = std::fs::remove_file(&fixture.path);
+        let mut damaged = entry.clone();
+        damaged[8] ^= 1;
+        std::fs::write(disk.path_for(&old), &damaged).unwrap();
+        assert_eq!(get(Some(&right), false).unwrap(), shader());
+        assert_eq!(runs.load(Ordering::Relaxed), 4);
+
+        // Fresh translates even with an entry there and notes the digest.
+        assert_eq!(get(Some(&right), true).unwrap(), shader());
+        assert_eq!(runs.load(Ordering::Relaxed), 5);
+        assert!(lock(&RECORDED).contains(&([5; 16], digest)));
+    }
+
+    #[test]
+    fn the_list_of_builds_keeps_the_newest_first() {
+        let fixture = Fixture::new("builds");
+        let dir = &fixture.root;
+        assert_eq!(note_build(dir, &[1; 32]), Vec::<[u8; 32]>::new());
+        assert_eq!(note_build(dir, &[2; 32]), vec![[1; 32]]);
+        assert_eq!(
+            note_build(dir, &[2; 32]),
+            vec![[1; 32]],
+            "the same build again"
+        );
+        assert_eq!(note_build(dir, &[1; 32]), vec![[2; 32]]);
+        for b in 3..=6 {
+            note_build(dir, &[b; 32]);
+        }
+        assert_eq!(note_build(dir, &[7; 32]), vec![[6; 32], [5; 32], [4; 32]]);
+        // Damaged lines are skipped.
+        let path = dir.join(BUILDS_FILE);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("zz\n{text}nothex\n")).unwrap();
+        assert_eq!(note_build(dir, &[8; 32]), vec![[7; 32], [6; 32], [5; 32]]);
+    }
+
+    #[test]
+    fn digest_tables_round_trip_and_reject_other_builds() {
+        let a = ([1; 16], [2; 16]);
+        let b = ([3; 16], [4; 16]);
+        let table = Digests::new(vec![b, a, b]);
+        assert_eq!(table.entries, vec![a, b], "sorted, one each");
+        assert_eq!(table.get(&[3; 16]), Some([4; 16]));
+        assert_eq!(table.get(&[2; 16]), None);
+        let bytes = table.to_bytes(&[7; 32]);
+        assert_eq!(Digests::parse(&bytes, &[7; 32]), Some(table));
+        assert_eq!(Digests::parse(&bytes, &[8; 32]), None, "another build");
+        assert_eq!(Digests::parse(&bytes[..bytes.len() - 1], &[7; 32]), None);
+        let mut unsorted = Digests {
+            entries: vec![b, a],
+        }
+        .to_bytes(&[7; 32]);
+        assert_eq!(Digests::parse(&unsorted, &[7; 32]), None);
+        unsorted[..4].copy_from_slice(b"VSD0");
+        assert_eq!(Digests::parse(&unsorted, &[7; 32]), None);
+        // A program noted with two outputs is left out.
+        let torn = Digests::new(vec![a, ([1; 16], [5; 16]), b]);
+        assert_eq!(torn.entries, vec![b]);
+        // Found by extension, the first for this build.
+        let fixture = Fixture::new("tables");
+        let dir = &fixture.root;
+        std::fs::write(dir.join("short.vsd"), b"VSD1").unwrap();
+        std::fs::write(dir.join("amd.vsd"), &bytes).unwrap();
+        std::fs::write(dir.join("amd.txt"), &bytes).unwrap();
+        assert_eq!(
+            Digests::find(dir, &[7; 32]).map(|t| t.entries),
+            Some(vec![a, b])
+        );
+        assert_eq!(Digests::find(dir, &[8; 32]), None);
     }
 
     #[test]

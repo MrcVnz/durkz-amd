@@ -237,14 +237,28 @@ pub fn ask(count: u32) -> u32 {
 /// Asks for a generator (1 DLSS, never offered: FSR stands in; 2 FSR, 3 XeSS;
 /// `None`: the default, FSR), from any thread at any time; taken at the
 /// title's next present (XeSS is picked up at startup by [`crate::xefg`]).
+///
+/// V3.1 C: 4 is the "Bogdy" generator (experimental): FSR's frame plus the
+/// engine's own 3x/4x (`crate::fgmulti`), with the layer's own pacer (AMD's
+/// swap chain is not made for it, `crate::fsrfg_proxy::proxy_asked`). For
+/// everything else it is FSR ([`pick`]).
 pub fn ask_generator(which: Option<u32>) {
-    ASKED_GENERATOR.store(
-        match which {
-            Some(n @ (1..=3)) => n,
-            _ => 0,
-        },
-        Relaxed,
-    );
+    let n = match which {
+        Some(n @ (1..=4)) => n,
+        _ => 0,
+    };
+    let was = ASKED_GENERATOR.swap(n, Relaxed);
+    bogdy_core::fgmulti::set_bogdy_chosen(n == 4);
+    if (was == 4) != (n == 4) {
+        tracing::info!(bogdy = n == 4, "frame generator: Bogdy (experimental) {}", if n == 4 { "chosen" } else { "not chosen" });
+    }
+}
+
+/// V3.1 C: the "Bogdy" generator is chosen and can run in this run: FSR's
+/// frames come through the layer's own pacer (not AMD's swap chain, made at
+/// the start for a run that did not choose Bogdy).
+pub(crate) fn bogdy_runs() -> bool {
+    ASKED_GENERATOR.load(Relaxed) == 4 && !crate::fsrfg::proxy()
 }
 
 /// Multiplier (`2..=4`) requested via `settings.ini` when `frame_generator = xess`
@@ -292,6 +306,7 @@ pub fn status() -> String {
         3 if crate::xefg::failed() => "XeSS frame generation could not start on this PC. ",
         3 if std::env::var_os("BOGDY_FRAME_GENERATOR_START").is_some() => "The launcher's AMD FSR choice applies at each start: choose XeSS there. ",
         3 => "XeSS frame generation starts at the next start (needs libxess_fg.dll and libxell.dll). ",
+        4 if crate::fsrfg::proxy() => "Bogdy (experimental) starts at the next start (AMD's swap chain was made for this run). ",
         _ => "",
     };
     let (generator, most) = match offered() {
@@ -305,7 +320,9 @@ pub fn status() -> String {
     }
     let count = asked.min(if generator == Generator::Fsr { crate::fgmulti::live_most(most) } else { most });
     let active = (running(), generated_each()) == (Some(generator), count);
-    let mut said = if active {
+    let mut said = if active && bogdy_runs() {
+        format!("{instead}Bogdy (experimental) shows {} now, over FSR {}.", crate::fgmulti::shown_label(), fsr_version())
+    } else if active {
         format!("{instead}FSR generates {count} to each frame ({}x), by {}.", count + 1, fsr_version())
     } else {
         format!("{instead}{}: taken at the title's next present.", generator.name())
@@ -2735,6 +2752,10 @@ mod pacing_tests {
     }
 }
 
+/// V3.1 C (Bogdy only): the last stretch before a picture's time the pacer
+/// waits out itself instead of on the 1 ms timer.
+const PRECISE_WAKE: Duration = Duration::from_micros(1500);
+
 /// The thread that shows the pictures that wait, each at its time.
 fn pacer() {
     crate::host::frame_thread();
@@ -2769,7 +2790,19 @@ fn pacer() {
             None => WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner()),
             Some(at) => {
                 let now = Instant::now();
-                if at > now {
+                if at > now && bogdy_runs() && at - now <= PRECISE_WAKE {
+                    // V3.1 C (Bogdy only): the condition variable wakes on the
+                    // 1 ms timer, often past the 3x/4x pictures' short steps
+                    // (the "late" counts): the last stretch is waited out here,
+                    // without the lock, yielding the core.
+                    drop(presenting);
+                    while Instant::now() < at {
+                        std::thread::yield_now();
+                    }
+                    held(&PRESENTING)
+                } else if at > now && bogdy_runs() {
+                    WAITING.wait_timeout(presenting, at - now - PRECISE_WAKE).unwrap_or_else(|e| e.into_inner()).0
+                } else if at > now {
                     WAITING.wait_timeout(presenting, at - now).unwrap_or_else(|e| e.into_inner()).0
                 } else {
                     let next = presenting.as_mut().and_then(|p| {
@@ -2793,7 +2826,9 @@ fn pacer() {
                         };
                         crate::fgmulti::note_shown(slot, now.saturating_duration_since(at));
                         let _zone = bogdy_tracy::zone!("frame generation: show a waiting picture");
+                        let started = Instant::now();
                         p.show(host, shown);
+                        crate::fgmulti::note_present(slot, started.elapsed());
                     }
                     presenting
                 }
@@ -3040,4 +3075,35 @@ fn amd_proxy_counts_only_extra_pictures_on_top_of_host_presents() {
         }
     }
     assert_eq!(perf::test_presents() - before, 6);
+}
+
+#[cfg(test)]
+mod bogdy_generator_tests {
+    use super::*;
+
+    #[test]
+    fn should_leave_the_other_generators_picked_as_before_when_bogdy_is_added() {
+        // FSR, XeSS, DLSS and the default pick as in V3.0 on an AMD card.
+        for asked in [0, 1, 2, 3] {
+            assert_eq!(pick(asked, false, true, false), Generator::Fsr);
+            assert_eq!(pick(asked, false, true, true), Generator::Fsr);
+        }
+        assert_eq!(pick(1, true, true, false), Generator::Dlss);
+        assert_eq!(pick(2, true, true, false), Generator::Fsr);
+        assert_eq!(pick(0, true, true, false), Generator::Dlss);
+        // Bogdy generates by FSR (its frame in the middle, plus the engine's).
+        assert_eq!(pick(4, false, true, false), Generator::Fsr);
+    }
+
+    #[test]
+    fn should_mark_bogdy_chosen_only_for_its_own_value() {
+        for (which, bogdy) in [(None, false), (Some(1), false), (Some(2), false), (Some(3), false), (Some(4), true), (Some(9), false)] {
+            ask_generator(which);
+            assert_eq!(bogdy_core::fgmulti::bogdy_chosen(), bogdy, "{which:?}");
+        }
+        ask_generator(Some(4));
+        assert_eq!(asked_xess_multiplier(), 0, "Bogdy never asks for XeSS's swap chain");
+        ask_generator(None);
+        assert!(!bogdy_core::fgmulti::bogdy_chosen());
+    }
 }

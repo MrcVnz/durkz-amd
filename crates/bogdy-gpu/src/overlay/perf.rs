@@ -628,6 +628,31 @@ mod sampler {
         }
     }
 
+    /// A pool's key in the catalog (`locales/`).
+    fn pool_key(pool: Pool) -> &'static str {
+        match pool {
+            Pool::Streamed => "pool.streamed",
+            Pool::Textures => "pool.textures",
+            Pool::Copies => "pool.copies",
+            Pool::FedHeap => "pool.fed_heap",
+            Pool::Geometry => "pool.geometry",
+            Pool::RayTracing => "pool.ray_tracing",
+            Pool::Bind => "pool.bind",
+            Pool::FrameGen => "pool.frame_gen",
+            Pool::Sharpen => "pool.sharpen",
+            Pool::RayReconstruction => "pool.ray_reconstruction",
+            Pool::Upload => "pool.upload",
+            Pool::ReadBack => "pool.read_back",
+            Pool::Diagnostics => "pool.diagnostics",
+            Pool::AliasPool => "pool.alias_pool",
+        }
+    }
+
+    /// A pool's name on the panel, in the overlay's language.
+    fn pool_label(pool: Pool) -> &'static str {
+        tr(pool_key(pool), pool.name())
+    }
+
     /// A pool with less than this on the card has no entry of its own.
     const ROW_LEAST: u64 = 64 << 20;
     /// Entries of the pool legend (two to a line).
@@ -666,7 +691,7 @@ mod sampler {
     fn pools(used: u64) -> Vec<(&'static str, u64, Rgb)> {
         let a = crate::hostmem::now();
         let mut parts: Vec<(&'static str, u64, Rgb)> =
-            a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
+            a.largest(Place::Card).into_iter().map(|(p, bytes)| (pool_label(p), bytes, colour(p))).collect();
         if a.free[Place::Card as usize] > 0 {
             parts.push((tr("perf.free", "heaps' free space"), a.free[Place::Card as usize], neon::POOL_FREE));
         }
@@ -681,6 +706,8 @@ mod sampler {
         rate: Option<(f32, f32)>,
         /// The presented rate while frame generation runs.
         shown: Option<f64>,
+        /// V3.1 C: the multiplier in use and by what (`4x Bogdy`), Bogdy only.
+        generating: Option<String>,
         /// Render width and height, then output width and height.
         sizes: Option<[u32; 4]>,
         /// The graph's bars: height (0 to 1) and whether it is a hitch.
@@ -746,7 +773,10 @@ mod sampler {
         }
         if let Some(shown) = r.shown {
             s.flow(WIDTH - PAD - 4.0, y + 55.0, Align::Right, 0.0, vec![Part::Chip {
-                text: format!("{} {shown:.0} FPS", tr("perf.generated", "with frame gen")),
+                text: match &r.generating {
+                    Some(how) => format!("{} {how} {shown:.0} FPS", tr("perf.generated", "with frame gen")),
+                    None => format!("{} {shown:.0} FPS", tr("perf.generated", "with frame gen")),
+                },
                 size: 13.0,
                 colour: neon::MINT,
             }]);
@@ -908,6 +938,8 @@ mod sampler {
             let mut r = Readout {
                 full: Size::of(self.toggles) == Size::Full,
                 rate: (n > 0).then(|| (n as f32 * 1000.0 / sum, sum / n as f32)),
+                generating: (shown.is_some() && xess.is_none() && crate::dlssfg::bogdy_runs())
+                    .then(crate::fgmulti::shown_label),
                 shown,
                 sizes: crate::dlss::dispatch_sizes(),
                 lows: super::frame_lows(self.minute.iter().copied()),
@@ -940,12 +972,16 @@ mod sampler {
             // thread waited for.
             if let Some((in_play, by_title)) = crate::pipeline::made_in_play() {
                 let c = if in_play == 0 { neon::MINT } else { neon::AMBER };
-                r.extra.push((tr("perf.in_play", "made in play"), format!("{in_play} ({by_title} waited)"), c));
+                r.extra.push((
+                    tr("perf.in_play", "made in play"),
+                    bogdy_core::i18n::format("perf.in_play_detail", &[&in_play, &by_title]),
+                    c,
+                ));
             }
             if waiting > 0 {
                 r.extra.push((
                     tr("perf.compiling", "compiling"),
-                    format!("{making} now, {} queued", waiting.saturating_sub(making)),
+                    bogdy_core::i18n::format("perf.compiling_detail", &[&making, &waiting.saturating_sub(making)]),
                     neon::AMBER,
                 ));
             }
@@ -1004,6 +1040,7 @@ mod sampler {
                 full,
                 rate: Some((58.4, 17.1)),
                 shown: Some(116.0),
+                generating: None,
                 sizes: Some([1707, 960, 2560, 1440]),
                 bars: (0..GRAPH).map(|i| if i % 37 == 36 { (0.92, true) } else { (0.42 + (i * 13 % 17) as f32 * 0.008, false) }).collect(),
                 top_ms: 40.0,
@@ -1037,5 +1074,90 @@ mod sampler {
             }
         }
 
+        /// This module without its tests: the code the panel draws with.
+        fn panel_source() -> &'static str {
+            let all = include_str!("perf.rs");
+            &all[..all.find("\n    mod tests {").expect("the tests module")]
+        }
+
+        /// Every `tr("key", "English")` call of the panel, key and fallback.
+        fn tr_calls() -> Vec<(&'static str, &'static str)> {
+            let source = panel_source();
+            let mut calls = Vec::new();
+            for (at, _) in source.match_indices("tr(\"") {
+                let (key, rest) = source[at + 4..].split_once('"').unwrap();
+                let Some(rest) = rest.strip_prefix(", \"") else { continue };
+                calls.push((key, rest.split_once('"').unwrap().0));
+            }
+            calls
+        }
+
+        /// The keys of the English catalog that start with `prefix`.
+        fn english_keys(prefix: &str) -> Vec<&'static str> {
+            include_str!("../../../../locales/en.json")
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix('"'))
+                .filter(|l| l.starts_with(prefix))
+                .map(|l| l.split('"').next().unwrap())
+                .collect()
+        }
+
+        #[test]
+        fn panel_rows_write_no_english_outside_the_catalog() {
+            let source = panel_source();
+            for word in ["\"frame warp\"", "\"input age\"", "\"warp gpu\"", "\"no latewarp DLL\"", "\"calibrating\"", "\"Reflex 2 ready\""] {
+                for line in source.lines().filter(|l| l.contains(word)) {
+                    assert!(line.contains("tr(\"perf."), "{word} outside the catalog: {line}");
+                }
+            }
+            for text in ["waited)", " queued\""] {
+                assert!(!source.contains(text), "{text} outside the catalog");
+            }
+        }
+
+        #[test]
+        fn pipeline_lines_fill_every_placeholder() {
+            assert_eq!(bogdy_core::i18n::format("perf.compiling_detail", &[&3, &5]), "3 now, 5 queued");
+            assert_eq!(bogdy_core::i18n::format("perf.in_play_detail", &[&12, &2]), "12 (2 waited)");
+        }
+
+        #[test]
+        fn no_perf_or_pool_key_is_left_unused() {
+            let source = panel_source();
+            let keys = [english_keys("perf."), english_keys("pool.")].concat();
+            assert!(keys.len() >= 30, "{keys:?}");
+            for key in keys {
+                assert!(source.contains(&format!("\"{key}\"")), "{key} is used nowhere");
+            }
+        }
+
+        #[test]
+        fn every_word_the_panel_asks_the_catalog_for_is_there_in_english() {
+            let calls = tr_calls();
+            assert!(calls.len() >= 10, "{calls:?}");
+            for (key, english) in calls {
+                assert_eq!(bogdy_core::i18n::lookup(key), Some(english), "{key}");
+            }
+        }
+
+        #[test]
+        fn every_pool_has_a_catalog_label_equal_to_its_log_name() {
+            for pool in crate::hostmem::POOLS {
+                assert_eq!(bogdy_core::i18n::lookup(pool_key(pool)), Some(pool.name()), "{pool:?}");
+            }
+        }
+
+        #[test]
+        fn pool_labels_fit_in_twenty_characters_in_every_catalog() {
+            let catalogs = [("en", include_str!("../../../../locales/en.json")), ("es", include_str!("../../../../locales/es.json"))];
+            for (tag, json) in catalogs {
+                let labels: Vec<&str> =
+                    json.lines().filter_map(|l| l.trim().strip_prefix("\"pool.")).map(|l| l.split('"').nth(2).unwrap()).collect();
+                assert!(labels.len() >= 13, "{tag}: {labels:?}");
+                for label in labels {
+                    assert!(label.chars().count() <= 20, "{tag}: {label:?}");
+                }
+            }
+        }
     }
 }

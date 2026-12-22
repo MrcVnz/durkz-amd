@@ -165,7 +165,9 @@ struct Registry {
     next: u64,
     to_map: BTreeSet<(u64, u32)>,
     idle: VecDeque<(u64, u64, u32)>,
-    dead: Vec<u64>,
+    /// Ended buffers with chunks mapped: their id, and the submission started and the frame when
+    /// they ended (`BOGDY_RT_DEFER_UNMAP`: a ray-tracing one goes only after both).
+    dead: Vec<(u64, u64, u64)>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -396,7 +398,7 @@ fn end(r: &mut Registry, id: u64) -> Option<ID3D12Resource> {
         r.buffers.remove(&id).map(|e| e.resource)
     } else {
         entry.dead = true;
-        r.dead.push(id);
+        r.dead.push((id, crate::host::started(), crate::frame::current()));
         URGENT.store(true, Ordering::Release);
         None
     }
@@ -522,6 +524,45 @@ struct Work {
 /// buffer taken out, its NULL mapping made and its piece moved to [`Work::back`]. No piece is
 /// given back here.
 fn work(r: &mut Registry, now: u64) -> Work {
+    work_at(r, now, crate::host::finished(), crate::frame::current(), rt_defer_unmap())
+}
+
+/// Frames an ended ray-tracing buffer keeps its chunks mapped past the submissions started
+/// before it ended ([`rt_defer_unmap`]).
+const RT_DEAD_FRAMES: u64 = 4;
+
+/// V3.1 (T1) `BOGDY_RT_DEFER_UNMAP` (off unless `1`/`on`/`true`): no idle chunk of a live
+/// ray-tracing buffer (structures, positions) is mapped to NULL, and an ended one's chunks only
+/// once the submissions started before it ended have finished, plus [`RT_DEAD_FRAMES`]. Those
+/// mappings to NULL are what RDNA cards (and RTX 40/50) were seen to lose the device on with ray
+/// tracing on (0x887A0006 / 0x887A0005). Port of Jarvis-69/vodka-rdna2-21x9 4c4bb6e4 (Jarvis,
+/// with Androtim; GPL-3.0-or-later), itself from MiniXS 2.2.0-rc.8 #687. Off by default here:
+/// live structures' idle chunks keep their card memory (no picture change either way).
+fn rt_defer_unmap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = rt_defer_unmap_from(std::env::var("BOGDY_RT_DEFER_UNMAP").ok().as_deref());
+        if on {
+            tracing::info!(
+                "ray tracing: idle chunks of live structures stay mapped, ended ones wait for their submissions and 4 frames \
+                 (BOGDY_RT_DEFER_UNMAP)"
+            );
+        }
+        on
+    })
+}
+
+fn rt_defer_unmap_from(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+}
+
+/// Whether `class` keeps its chunks mapped with [`rt_defer_unmap`] `on`.
+fn keeps_mapped(on: bool, class: Class) -> bool {
+    on && matches!(class, Class::Positions | Class::Structures)
+}
+
+/// [`work`] with the last submission `finished`, the `frame` and [`rt_defer_unmap`] (`defer`) given.
+fn work_at(r: &mut Registry, now: u64, finished: u64, frame: u64, defer: bool) -> Work {
     let mut w = Work {
         maps: Vec::new(),
         unmaps: Vec::new(),
@@ -559,6 +600,10 @@ fn work(r: &mut Registry, now: u64) -> Work {
         if !e.chunks.get(&c).is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at)) {
             continue;
         }
+        // `BOGDY_RT_DEFER_UNMAP`: an idle chunk of a live ray-tracing buffer stays mapped.
+        if keeps_mapped(defer, e.class) {
+            continue;
+        }
         let Some(k) = e.chunks.remove(&c) else { continue };
         w.idle_geometry |= e.class == Class::Geometry;
         let tiles = (e.chunk / TILE) as u32;
@@ -571,7 +616,16 @@ fn work(r: &mut Registry, now: u64) -> Work {
         UNMAPS[class].fetch_add(1, Ordering::Relaxed);
         HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
     }
-    for id in std::mem::take(dead) {
+    let mut waiting = Vec::new();
+    for (id, ended_after, ended_frame) in std::mem::take(dead) {
+        // `BOGDY_RT_DEFER_UNMAP`: an ended ray-tracing buffer's chunks go to NULL only once the
+        // submissions started before it ended have finished, and 4 frames more.
+        if buffers.get(&id).is_some_and(|e| keeps_mapped(defer, e.class))
+            && (finished < ended_after || frame < ended_frame.saturating_add(RT_DEAD_FRAMES))
+        {
+            waiting.push((id, ended_after, ended_frame));
+            continue;
+        }
         let Some(e) = buffers.remove(&id) else { continue };
         let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
         for (c, k) in e.chunks {
@@ -587,6 +641,7 @@ fn work(r: &mut Registry, now: u64) -> Work {
         BUFFERS[class].fetch_sub(1, Ordering::Relaxed);
         w.ended.push(e.resource);
     }
+    *dead = waiting;
     URGENT.store(!to_map.is_empty() || !dead.is_empty(), Ordering::Release);
     NEXT_IDLE_US.store(idle.front().map_or(u64::MAX, |&(at, _, _)| at.saturating_add(IDLE_US)), Ordering::Release);
     w
@@ -907,7 +962,7 @@ mod release_tests {
         let before = back();
         assert!(end(&mut r, 1).is_none(), "a buffer with a chunk mapped waits for the next send");
         assert_eq!(back(), before + 1, "only the chunk never mapped gives its piece back");
-        assert!(r.buffers[&1].dead && r.dead == [1]);
+        assert!(r.buffers[&1].dead && r.dead.len() == 1 && r.dead[0].0 == 1);
         let w = work(&mut r, 0);
         assert!(w.maps.is_empty(), "the chunk given back is not mapped");
         assert_eq!((w.unmaps.len(), w.back.len(), w.ended.len()), (1, 1, 1));

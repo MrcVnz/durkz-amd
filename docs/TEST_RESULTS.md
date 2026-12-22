@@ -1,5 +1,40 @@
 # Verified test record
 
+## 2026-12-20 · DRED report: marker texts of lists outside the failed submission (#342; branch `claude/dred-inflight-markers` on d9710a5, no GPU, no game)
+
+Purpose: in #342's crash-3, -5 and -6 (RX 7700 XT, `BOGDY_D3D12_DRED=1`) the removal is found while checking relay fences, so `Host::removal_data` gets no lists (`runs` is empty). It printed "no marker" for every command of the list the card stopped in, although the breadcrumb history shows a `SetMarker` before each command: they are the title's draws and dispatches, and their program texts were lost. Analysis of the three logs: it is the same list in all three (64-68 compute pipelines, ending with `e07a678d3f79d4cd` CS_IrradianceCache_RegisterAllocationRequests, matched by the command counts of the lists after it). It stops at command 125 or 126 of 280/268, among ExecuteIndirect and Dispatch commands between the same two barriers. Change: with DRED on, each host list's notes are also kept by its D3D12 list (weak entries), and the report reads them for a stopped list that is not in `runs`.
+
+Checks, WSL2 Ubuntu, Rust 1.98.1: `cargo check --locked -p bogdy-gpu --tests --target x86_64-pc-windows-gnu` passed, with D3D12MA's C++ replaced by empty objects (type check only, as MinGW does not compile it; one existing warning, `staging.rs` `arena_bytes`). The new test `should_name_the_programs_of_a_list_outside_the_failed_submission` cannot run there (Windows binary, no Wine): `keep_notes_of`, `notes_of`, `markers_of`, `fault_in` and `in_flight` were copied unchanged into a scratch crate with a stub `op_text`, and the test passed (1). Not done: an MSVC build, the `bogdy-gpu` suite, a device removal on hardware to see the report name the program.
+## 2026-12-20 · `BOGDY_INDIRECT_SPLIT_V30` (V3.0 hangs #323, #342; commit 4aa7cb5 on d9710a5, no GPU, no game)
+
+Purpose: give testers a way to run the three indirect dispatches V3.0 splits in parts as V2.7 ran them. Evidence read from the reports: #342 (RX 7700 XT, driver 32.0.32029.2010, three runtime logs) and the #323 comment of an RX 6900 XT (driver 32.0.21045.29003, three runs) both log `indirect: program 731a39171b568298 may pass 65,535 groups in x; it runs in parts` 0.3 to 0.9 s before the device is lost; the two #342 logs with DRED breadcrumbs stop at command 125 of 280 of one list, an `ExecuteIndirect`; `731a39171b568298` is in the submission in flight. The split line is logged once, when the world is first drawn, so it may coincide with the hang without causing it.
+
+Checks, WSL2 Ubuntu, Rust 1.98.1: `cargo test --locked -p bogdy-contract` passed (5). `bogdy-gpu` does not build for `x86_64-pc-windows-gnu` there (MinGW fails to compile D3D12MA against the Agility headers: `ID3D12DeviceConfiguration::GetDesc()`), so its tests were not run; instead `Bound`, `OVER`, `BOUNDED`, `SPLIT_V30`, `split_v30_asked` and `bounded_with` were copied unchanged into a scratch crate with `should_split_in_parts_when_scattering_or_trail_passes_exceed_65535_groups` and the new `split_v30_off_runs_only_the_v30_programs_as_made`: 2 passed. Not done: an MSVC build, the `bogdy-gpu` suite, any run on an AMD card with the switch set.
+## 2026-12-20 · Shader digest tables (branch `claude/shader-digests` from d9710a5, working tree)
+
+Purpose: an update keeps the cached translations whose output did not change (`shader_cache.rs`: earlier builds in
+`shader-builds.txt`, digest tables in `shader-digests\*.vsd`, `prepare-shaders --digests`, `PACKAGE_AMD.ps1
+-ShaderDigests`). New unit tests in `shader_cache.rs`: `an_update_keeps_earlier_entries_only_with_the_same_output`,
+`the_list_of_builds_keeps_the_newest_first`, `digest_tables_round_trip_and_reject_other_builds`.
+
+Commands and results on the Windows 11 host (rustc 1.98.1, `CARGO_TARGET_DIR` of its own, no `victory-amd` running):
+
+- `cargo test --locked -p bogdy-pipeline`: 8 passed, 0 failed.
+- `cargo test --locked -p bogdy-gpu --lib shader_cache`: 15 passed, 0 failed (the 3 new tests included).
+- `cargo check --locked -p bogdy --tests` and `cargo check --locked -p bogdy-gpu`: compile. The first run warned that
+  `ShaderCache::cached` was now used only by tests; it is now `#[cfg(test)]` and the warning is gone. The four other
+  warnings (`core3/lifetime.rs`, `fgmulti.rs`, `host/listfence.rs`, `staging.rs`) are not from this change.
+- `rustfmt --edition 2024 --config-path rustfmt.toml` over the changed Rust files, compared with the same run over
+  d9710a5: no new difference in the changed lines (the files already differed from rustfmt elsewhere).
+
+Earlier attempt: `cargo check --target x86_64-pc-windows-msvc` in WSL Ubuntu stopped in the C/C++ build scripts
+(`rpc.h` and `lib.exe` missing; no MSVC SDK there), so the checks above ran on the host.
+
+Not done: no digest table has been made from the game's shaders, `prepare-shaders --digests` and `PACKAGE_AMD.ps1
+-ShaderDigests` have not been run, the game was not started, and no update between two builds has been measured. The
+unit tests use a temporary cache with made-up entries. Nothing here shows a shorter preparation yet.
+
+
 ## 2026-12-16 · Scripts round 2 (branch `feat/v26-fix2-scripts`, commit 5408aa9c, no GPU, no game)
 
 Scripts and documents only; no Rust was compiled and `cargo test` was not run on this branch. Results of this run, all with exit code 0:

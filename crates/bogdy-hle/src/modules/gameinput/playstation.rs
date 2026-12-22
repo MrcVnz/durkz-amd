@@ -508,6 +508,93 @@ pub(super) fn resolve_trigger_transition(sent: Triggers, wanted: Triggers) -> Tr
     }
 }
 
+/// A trigger state no effect matches: the pad may hold anything, so the next
+/// report sets or releases both triggers.
+const UNKNOWN_TRIGGERS: Triggers = Triggers {
+    left: [0xFF; 11],
+    right: [0xFF; 11],
+};
+
+/// What a pad was last told, and when it may be told again.
+///
+/// A pad keeps its motor speeds and trigger effects until the next report,
+/// and the title only asks again when it wants others. So a report that did
+/// not go out is sent again even if nothing changed: a lost "stop" left the
+/// motors running until the title's next rumble.
+///
+/// The reader sends reports between two reads, and one that does not go out
+/// can hold it up for a tenth of a second. After a failure nothing is sent
+/// for a while, longer each time in a row, so a pad that takes no reports at
+/// all does not hold back its buttons and sticks (#365).
+#[derive(Clone, Copy, Debug)]
+struct Sent {
+    rumble: (u16, u16),
+    triggers: Triggers,
+    lightbar: Option<[u8; 3]>,
+    /// Reports in a row that did not go out; the pad's state is unknown
+    /// while this is not 0.
+    failures: u32,
+    /// Nothing is sent before this.
+    hold_until: Option<std::time::Instant>,
+}
+
+impl Sent {
+    const FIRST_HOLD: std::time::Duration = std::time::Duration::from_millis(50);
+    const LONGEST_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// A pad that just connected: its motors are still, but it keeps the last
+    /// trigger effect it was sent (a run that ended, or crashed, with one set
+    /// leaves it stiff), so the first report releases both triggers.
+    fn new() -> Self {
+        Self {
+            rumble: (0, 0),
+            triggers: UNKNOWN_TRIGGERS,
+            lightbar: None,
+            failures: 0,
+            hold_until: None,
+        }
+    }
+
+    /// Whether the pad needs a report for this state, and may get one now.
+    fn due(
+        &self,
+        rumble: (u16, u16),
+        triggers: Triggers,
+        lightbar: Option<[u8; 3]>,
+        now: std::time::Instant,
+    ) -> bool {
+        let needed = self.failures > 0
+            || rumble != self.rumble
+            || triggers != self.triggers
+            || (lightbar.is_some() && lightbar != self.lightbar);
+        needed && self.hold_until.is_none_or(|until| now >= until)
+    }
+
+    /// Notes the report for this state as `written`, or as one to send again.
+    /// `now` is after the write.
+    fn record(
+        &mut self,
+        rumble: (u16, u16),
+        triggers: Triggers,
+        lightbar: Option<[u8; 3]>,
+        written: bool,
+        now: std::time::Instant,
+    ) {
+        self.rumble = rumble;
+        self.lightbar = lightbar;
+        if written {
+            self.triggers = triggers;
+            self.failures = 0;
+            self.hold_until = None;
+        } else {
+            self.triggers = UNKNOWN_TRIGGERS;
+            let hold = Self::FIRST_HOLD * (1 << self.failures.min(6));
+            self.hold_until = Some(now + hold.min(Self::LONGEST_HOLD));
+            self.failures = self.failures.saturating_add(1);
+        }
+    }
+}
+
 /// The title's trigger levels from `SetRumble` (`params[2]`, `params[3]`).
 pub(super) fn set_levels(feedback: super::Feedback, left: f32, right: f32) {
     if RELEASING.load(std::sync::atomic::Ordering::Acquire) {
@@ -1270,7 +1357,7 @@ mod host {
 
     use super::super::Motors;
     use super::{
-        CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers, apply_split_click,
+        CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sent, Sony, Triggers, apply_split_click,
         clear_effects, dongle_empty, effect_off, enabled, lightbar, mac, parse, raw_clicks,
         release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
         sync_active_hooks, triggers,
@@ -1616,12 +1703,11 @@ mod host {
             return true;
         }
         // SAFETY: cancel the write and wait for it to end, so nothing reads
-        // the report once we return.
+        // the report once we return. It can still go out just before the cancel.
         unsafe {
             CancelIoEx(handle, &overlapped);
-            GetOverlappedResult(handle, &overlapped, &mut put, 1);
+            GetOverlappedResult(handle, &overlapped, &mut put, 1) != 0
         }
-        false
     }
 
     /// Opens the pads not open yet, each with a reader thread.
@@ -1759,8 +1845,9 @@ mod host {
 
     /// Reads reports until the pad goes away, then forgets it. Between
     /// reports it sends the pad the motor speeds the title asked for, when
-    /// they changed: here rather than on the title's thread, which a write
-    /// to a pad that went quiet would hold up.
+    /// they changed or the last report did not go out ([`Sent`]): here rather
+    /// than on the title's thread, which a write to a pad that went quiet
+    /// would hold up.
     fn read(handle: HANDLE, id: u64, link: Link, mut reports: Reports) {
         let Link {
             pad: kind,
@@ -1787,18 +1874,9 @@ mod host {
                 CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()),
             )
         };
-        // The speeds and effects the pad was sent last (a new connection's
-        // motors are still) and the ones the title wants.
-        let mut sent = (0, 0);
+        // What the pad was sent last, and the speeds the title wants.
+        let mut sent = Sent::new();
         let mut request = Motors::default();
-        // A pad keeps the last trigger effect it was sent (a run that ended,
-        // or crashed, with one set leaves it stiff); as if one were set, so
-        // the first report releases both triggers.
-        let mut sent_triggers = Triggers {
-            left: [0xFF; 11],
-            right: [0xFF; 11],
-        };
-        let mut sent_lightbar: Option<[u8; 3]> = None;
         let mut write_failed = false;
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
@@ -1813,15 +1891,11 @@ mod host {
             let wanted = request.speeds();
             let wanted_triggers = triggers();
             let lightbar = lightbar();
-            let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
-            if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
-                && reports.output > 0
+            if reports.output > 0
                 && !wrote.is_null()
+                && sent.due(wanted, wanted_triggers, lightbar, Instant::now())
             {
-                let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                sent = wanted;
-                sent_triggers = wanted_triggers;
-                sent_lightbar = lightbar;
+                let outgoing_triggers = resolve_trigger_transition(sent.triggers, wanted_triggers);
                 let report = rumble_report_with_lightbar(
                     kind,
                     bluetooth,
@@ -1831,13 +1905,14 @@ mod host {
                     outgoing_triggers,
                     lightbar,
                 );
-                if !write(handle, wrote, &report) && !write_failed && !RELEASING.load(Ordering::Acquire)
-                {
+                let written = write(handle, wrote, &report);
+                sent.record(wanted, wanted_triggers, lightbar, written, Instant::now());
+                if !written && !write_failed && !RELEASING.load(Ordering::Acquire) {
                     write_failed = true;
                     tracing::info!(
                         pad = kind.name(),
                         bluetooth,
-                        "a PlayStation pad rumble report did not go out"
+                        "a PlayStation pad rumble report did not go out; it is sent again"
                     );
                 }
             }
@@ -1961,7 +2036,7 @@ mod host {
             }
             if reports.output > 0 && !wrote.is_null() {
                 let report =
-                    release_report(kind, bluetooth, reports.output, sent_lightbar.is_some());
+                    release_report(kind, bluetooth, reports.output, sent.lightbar.is_some());
                 let _ = write(handle, wrote, &report);
             }
         }
@@ -2125,6 +2200,52 @@ mod host {
 
 #[cfg(test)]
 mod tests {
+    /// A report that did not go out is due again at the same levels (a lost
+    /// "stop" no longer leaves the motors running), after a pause that grows
+    /// up to its limit while the pad takes none; one that went out ends that.
+    #[test]
+    fn a_report_that_did_not_go_out_is_sent_again() {
+        use super::{Sent, Triggers, UNKNOWN_TRIGGERS};
+        use std::time::{Duration, Instant};
+        let free = Triggers::default();
+        let still = (0, 0);
+        let on = (0x8000, 0x4000);
+        let mut now = Instant::now();
+        let mut sent = Sent::new();
+        assert!(sent.due(still, free, None, now), "the first report frees the triggers");
+        sent.record(still, free, None, true, now);
+        assert!(!sent.due(still, free, None, now));
+        assert!(sent.due(still, free, Some([1, 2, 3]), now), "a new light bar colour");
+        assert!(sent.due(on, free, None, now));
+        sent.record(on, free, None, true, now);
+        assert!(!sent.due(on, free, None, now));
+
+        // The stop is lost: due again, though the title asks for nothing new.
+        sent.record(still, free, None, false, now);
+        assert!(!sent.due(still, free, None, now), "not at once");
+        assert!(!sent.due(on, free, None, now), "nor for another level");
+        now += Sent::FIRST_HOLD;
+        assert!(sent.due(still, free, None, now));
+        assert_eq!(sent.triggers, UNKNOWN_TRIGGERS, "the triggers are set again too");
+
+        // More failures: longer pauses, never past the limit.
+        let mut last = Sent::FIRST_HOLD;
+        for _ in 0..100 {
+            sent.record(still, free, None, false, now);
+            let hold = sent.hold_until.unwrap() - now;
+            assert!(hold >= last && hold <= Sent::LONGEST_HOLD);
+            last = hold;
+            now += hold;
+            assert!(sent.due(still, free, None, now));
+        }
+        assert_eq!(last, Sent::LONGEST_HOLD);
+
+        // It goes out: nothing more to send, and the next change is not held.
+        sent.record(still, free, None, true, now);
+        assert!(!sent.due(still, free, None, now + Duration::from_secs(10)));
+        assert!(sent.due(on, free, None, now));
+    }
+
     /// Issue #182: with a weapon on R2 and nothing on L2, L2 gets the aim
     /// resistance; it is left alone when off, when L2 has its own effect, or
     /// when R2 has no weapon.

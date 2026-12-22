@@ -3582,6 +3582,10 @@ fn resolved_build_flags(
     if flags & PERFORM_UPDATE == 0 {
         return flags;
     }
+    // V3.1 (`BOGDY_RT_FULL_TLAS`): a Radeon top level is built anew, not refit.
+    if radeon_full_tlas(top, amd, full_tlas()) {
+        return flags & !PERFORM_UPDATE;
+    }
     if !existing.is_some_and(|s| {
         update_compatible(s, top, flags, geom_sig) && (!amd || (s.2 ^ flags) & ALLOW_COMPACTION == 0)
     }) {
@@ -3591,6 +3595,86 @@ fn resolved_build_flags(
     // CardWait) on the flag or its compacted-size query during an update.
     if amd { flags } else { flags & !ALLOW_COMPACTION }
 }
+
+/// V3.1, adapted from vodka c7ea370 (GPL-3.0, from Vados2343's #3699; credited in NOTICE.md;
+/// our own code): on Radeon "the refit can hang even when the top level's source matches", so a
+/// top-level update is promoted to a full build. Sizing already takes a full build's sizes
+/// (`size_job`), and placement re-resolves the flags (a rebuilt structure's size). Bottom levels
+/// are not touched. Whether `top` on an `amd` host is rebuilt with the switch `on`.
+fn radeon_full_tlas(top: bool, amd: bool, on: bool) -> bool {
+    top && amd && on
+}
+
+/// `BOGDY_RT_FULL_TLAS=1` (V3.1, off by default until A/B): [`radeon_full_tlas`]. Runtime only.
+fn full_tlas() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = switch_on(std::env::var("BOGDY_RT_FULL_TLAS").ok().as_deref());
+        if on {
+            tracing::info!("host ray tracing: Radeon top levels are rebuilt, not refit (BOGDY_RT_FULL_TLAS)");
+        }
+        on
+    })
+}
+
+/// V3.1 (`BOGDY_RT_SERIAL_BUILDS`, off by default): each structure build of a call waits for the
+/// one before it (a UAV barrier between them) instead of overlapping, as a mitigation for the
+/// RX 6800 XT losing the device inside `BuildRaytracingAccelerationStructure` (vodka-rdna #414,
+/// our #316/#317). RT stays on; only the overlap goes. `1`/`on`: every card; `rdna2`: RX 6000 only.
+fn serial_builds_wanted(setting: Option<&str>, rdna2: bool) -> bool {
+    match setting.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on") => true,
+        Some("rdna2") => rdna2,
+        _ => false,
+    }
+}
+
+fn serial_builds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = serial_builds_wanted(
+            std::env::var("BOGDY_RT_SERIAL_BUILDS").ok().as_deref(),
+            bogdy_shader::emit::host_is_rdna2(),
+        );
+        if on {
+            tracing::info!("host ray tracing: structure builds run one after another (BOGDY_RT_SERIAL_BUILDS)");
+        }
+        on
+    })
+}
+
+/// Whether build number `index` of a call waits for the builds before it: always past the first
+/// when serial; otherwise when the batch says so ([`BuildBatch::push`]).
+fn build_waits(serial: bool, index: usize, batch_says: bool) -> bool {
+    batch_says || (serial && index > 0)
+}
+
+/// V3.1 (`BOGDY_RT_BUILD_STAGE_BARRIER=1`, off by default until A/B): the global wait after a
+/// call's builds is an enhanced global barrier whose "before" scope is only the ray-tracing
+/// build, copy and post-build-info stages and compute (the decode, position-copy and instance
+/// passes), not every stage, so unrelated raster work before it is not drained. Everything
+/// after still waits (unknown title geometry and scratch stay ordered). Idea of vodka-rdna PR
+/// #394 (Rssln-0o0, GPL-3.0, credited in NOTICE.md); our own code. It replaces only the default
+/// global wait; `BOGDY_RT_SCOPED_BARRIERS=1` keeps its own.
+fn build_stage_barrier() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = switch_on(std::env::var("BOGDY_RT_BUILD_STAGE_BARRIER").ok().as_deref());
+        if on {
+            tracing::info!(
+                "host ray tracing: the wait after the builds starts at the RT and compute stages only \
+                 (BOGDY_RT_BUILD_STAGE_BARRIER)"
+            );
+        }
+        on
+    })
+}
+
+/// The stages [`build_stage_barrier`] waits for.
+const RT_BUILD_STAGES: u32 = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32
+    | D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32
+    | D3D12_BARRIER_SYNC_EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO.0 as u32
+    | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 as u32;
 
 /// An update inherits eligibility for a later COMPACT copy (#66), even if
 /// the driver workaround stripped the flag. A compacted copy also retains
@@ -4672,12 +4756,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // (the post-build buffer's GPU address: a live buffer)
         let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
         let mut batch = (descs.len() > 1).then(BuildBatch::default);
-        for ((desc, k, slot), (at, scratch_size, result_size)) in descs.iter_mut().zip(build_memory) {
+        let serial = serial_builds();
+        for (index, ((desc, k, slot), (at, scratch_size, result_size))) in
+            descs.iter_mut().zip(build_memory).enumerate()
+        {
             desc.ScratchAccelerationStructureData = match at {
                 Ok(title) => title,
                 Err(offset) => base + offset,
             };
-            if batch.as_mut().is_some_and(|batch| {
+            let batch_says = batch.as_mut().is_some_and(|batch| {
                 batch.push(
                     jobs[*k].top,
                     desc.DestAccelerationStructureData,
@@ -4685,7 +4772,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     desc.ScratchAccelerationStructureData,
                     scratch_size,
                 )
-            }) {
+            });
+            if build_waits(serial, index, batch_says) {
                 l4.ResourceBarrier(&build_barriers(&build_resources, scratch.as_ref(), title_scratch));
             }
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
@@ -4701,7 +4789,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // `BOGDY_RT_SCOPED_BARRIERS=1` returns to the V2.8 wait: scoped to the built structures
         // and layer scratch, or global when any build used the title's scratch.
         let scoped_wait = scoped_rt_barriers();
-        let mut after = post_build_barriers(scoped_wait, &build_resources, scratch.as_ref(), title_scratch);
+        // V3.1 (`BOGDY_RT_BUILD_STAGE_BARRIER`): the global wait as an enhanced barrier from the
+        // RT and compute stages only, recorded here; the legacy barriers then take no global one.
+        let mut after = if !scoped_wait && build_stage_barrier() {
+            crate::barriers::rt_build_wait(l, RT_BUILD_STAGES);
+            Vec::new()
+        } else {
+            post_build_barriers(scoped_wait, &build_resources, scratch.as_ref(), title_scratch)
+        };
         if scoped_wait {
             // V2.8 (`BOGDY_RT_SCRATCH_BARRIERS`, off by default): the position copies and the
             // instance arrays this call wrote into the pool and the counts are ordered for the
@@ -4714,7 +4809,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         if let Some(p) = &post {
             after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
-        l4.ResourceBarrier(&after);
+        if !after.is_empty() {
+            l4.ResourceBarrier(&after);
+        }
     }
     for (dest, resource, gpu, span, holds, build_gen) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds, *build_gen);
@@ -7497,5 +7594,54 @@ mod triangles_shader_tests {
         let tlas_sig_11 = geom_signature(true, 11, &[]);
         assert!(update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_10));
         assert!(!update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_11));
+    }
+}
+
+#[cfg(test)]
+mod v31_rt_switch_tests {
+    use super::{build_waits, radeon_full_tlas, serial_builds_wanted};
+
+    #[test]
+    fn full_tlas_only_rebuilds_a_radeon_top_level_when_switched_on() {
+        assert!(radeon_full_tlas(true, true, true));
+        // Off by default: nothing changes on any card.
+        assert!(!radeon_full_tlas(true, true, false));
+        // Bottom levels are never touched.
+        assert!(!radeon_full_tlas(false, true, true));
+        // Other cards keep their refit.
+        assert!(!radeon_full_tlas(true, false, true));
+        assert!(!radeon_full_tlas(false, false, false));
+    }
+
+    #[test]
+    fn serial_builds_are_off_unless_asked_for() {
+        for setting in [None, Some(""), Some("0"), Some("off"), Some("rdna3"), Some("yes")] {
+            assert!(!serial_builds_wanted(setting, true), "{setting:?}");
+            assert!(!serial_builds_wanted(setting, false), "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn serial_builds_on_every_card_or_only_on_rdna2() {
+        for setting in ["1", "on", " ON "] {
+            assert!(serial_builds_wanted(Some(setting), false), "{setting}");
+            assert!(serial_builds_wanted(Some(setting), true), "{setting}");
+        }
+        assert!(serial_builds_wanted(Some("rdna2"), true));
+        assert!(serial_builds_wanted(Some(" RDNA2 "), true));
+        assert!(!serial_builds_wanted(Some("rdna2"), false));
+    }
+
+    #[test]
+    fn a_build_waits_when_the_batch_says_so_or_when_serial_past_the_first() {
+        // Not serial: only the batch decides (the V3.0 behaviour).
+        assert!(!build_waits(false, 0, false));
+        assert!(!build_waits(false, 5, false));
+        assert!(build_waits(false, 3, true));
+        // Serial: the first build never waits on its own, every later one does.
+        assert!(!build_waits(true, 0, false));
+        assert!(build_waits(true, 1, false));
+        assert!(build_waits(true, 7, false));
+        assert!(build_waits(true, 0, true));
     }
 }

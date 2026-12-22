@@ -353,7 +353,7 @@ function Show-BogdyOtherCardMemory {
     } catch { }
 }
 if ($vendor -eq 'AMD') { Show-BogdyOtherCardMemory }
-Write-Host "BY BOGDY 6 PC EDITION (V3.0.0): Xbox Series $(if ($Console -eq 'series-x') { 'X' } else { 'S' })"
+Write-Host "BY BOGDY 6 PC EDITION (V3.1.0): Xbox Series $(if ($Console -eq 'series-x') { 'X' } else { 'S' })"
 Write-Host 'The first start makes every pipeline before the game takes input: wait for the count at the top to finish.'
 Write-Host "Log: $log"
 $process = Start-Process -FilePath $Executable -ArgumentList $arguments -WorkingDirectory $root -NoNewWindow -PassThru `

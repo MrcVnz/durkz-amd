@@ -143,24 +143,23 @@ impl Opt {
 /// Why an upscaler change waits for the next start with [`defer_upscaler_reset`].
 const DEFER_UPSCALER_WHY: &str = "upscaler changes deferred by BOGDY_DEFER_UPSCALER_RESET";
 
-/// V3.0 (`BOGDY_DEFER_UPSCALER_RESET=1`, off by default): F10 changes of the upscaler
+/// V3.0 (`BOGDY_DEFER_UPSCALER_RESET`; V3.1: on by default, `0` turns it off): F10 changes of the upscaler
 /// and its scale are saved and take effect at the next start instead of at the
 /// title's frame reset. A live change of the upscaler could drop a run to ~6 fps
-/// until a restart (vodka-rdna #101/#107; idea and switch from vodka-rdna by
+/// until a restart and grew the alias pool from 1.4 to 3.6 GB (vodka-rdna #101/#107;
+/// V3.1 T3 turns it on for the VRAM peak; idea and switch from vodka-rdna by
 /// lalatarkas, credited in NOTICE.md). Read once.
 fn defer_upscaler_reset() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = defer_upscaler_reset_from(std::env::var("BOGDY_DEFER_UPSCALER_RESET").ok().as_deref());
-        if on {
-            tracing::info!("settings: BOGDY_DEFER_UPSCALER_RESET=1, upscaler changes in F10 apply at the next start");
-        }
+        tracing::info!(on, "settings: BOGDY_DEFER_UPSCALER_RESET (on: upscaler changes in F10 apply at the next start)");
         on
     })
 }
 
 fn defer_upscaler_reset_from(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 struct State {
@@ -1975,10 +1974,11 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn should_defer_upscaler_changes_only_when_the_switch_is_on() {
-        assert!(!super::defer_upscaler_reset_from(None), "off by default");
+    fn should_defer_upscaler_changes_unless_the_switch_is_off() {
+        assert!(super::defer_upscaler_reset_from(None), "on by default (V3.1 T3)");
         assert!(!super::defer_upscaler_reset_from(Some("0")));
-        assert!(!super::defer_upscaler_reset_from(Some("")));
+        assert!(!super::defer_upscaler_reset_from(Some(" OFF ")));
+        assert!(super::defer_upscaler_reset_from(Some("")));
         assert!(super::defer_upscaler_reset_from(Some(" 1 ")));
         assert!(super::defer_upscaler_reset_from(Some("ON")));
     }

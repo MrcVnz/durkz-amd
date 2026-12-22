@@ -318,6 +318,7 @@ pub fn report_host_aborts() {
             thread.name().unwrap_or("unnamed"),
             stack.join(" < ")
         ));
+        super::gameinput::shutdown_after_crash();
     }
     const SIGABRT: i32 = 22;
     // SAFETY: the C runtime's `signal` with a handler of the right type.

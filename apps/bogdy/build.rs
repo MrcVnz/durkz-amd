@@ -287,6 +287,11 @@ const AMD_VARIANTS: [(&str, &[&str]); 4] = [
     ("rt-uncapped-hit-guard", &["AMD_VARIANT_NO_CAND_CAP", "AMD_VARIANT_HIT_GUARD"]),
 ];
 
+/// V3.1: AMD programs that a switch adds to the set (`shaders/replace-amd-<folder>` compiled into
+/// `shader-replace-amd\<folder>`). `lod-depth`: the 13 LOD crossfade pixel programs of PR #403 (DominickDuh), the
+/// dither drop as a depth reject instead of `discard`; read only with `BOGDY_LOD_DEPTH_REJECT=1` (shader_replace.rs).
+const AMD_ADDED_SETS: [&str; 1] = ["lod-depth"];
+
 fn replacements() {
     // upstream's set (NVIDIA and other cards) and, VIctory Bogdy, the AMD set
     // (shaders/replace-amd, our V2.1/V2.2 replacements for the 1,000,000-view heap).
@@ -380,6 +385,47 @@ fn replacements_in(set: &str, out_name: &str) {
                     jobs.push((path.as_path(), variant, profile, "-O3", defines));
                 }
             }
+        }
+    }
+    // V3.1, AMD set only: programs that only a switch adds (not forms of a usual program). Their sources live in
+    // shaders/<set>-<folder> so the usual set never picks them up; they are compiled into <out>\<folder>.
+    let added_sources: Vec<(&str, Vec<PathBuf>)> = if set == "replace-amd" {
+        AMD_ADDED_SETS
+            .iter()
+            .filter_map(|folder| {
+                let entries = std::fs::read_dir(shaders.join(format!("{set}-{folder}"))).ok()?;
+                let mut added: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                added.sort();
+                Some((*folder, added))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    {
+        for (folder, added) in &added_sources {
+            let folder = *folder;
+            let dir = out.join(folder);
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            println!("cargo:rerun-if-changed={}", dir.display());
+            let mut outputs = Vec::new();
+            for path in added {
+                let Some(name) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                if path.extension().and_then(|e| e.to_str()) != Some("hlsl") {
+                    continue;
+                }
+                let Some(profile) = profile(name) else {
+                    failed.push(format!("{}: not named <16 hex digits>.<stage>.hlsl", path.display()));
+                    continue;
+                };
+                let from = modified(path);
+                let to = dir.join(format!("{name}.dxil"));
+                if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                    jobs.push((path.as_path(), to.clone(), profile, "-O3", &[]));
+                }
+                outputs.push(to);
+            }
+            variant_built.push((folder, outputs));
         }
     }
     compile_pending(jobs, &mut failed);

@@ -503,6 +503,15 @@ fn read(dir: &Path) -> Result<Replacements, String> {
             "shader replacements: the switched form of some programs is used instead of the usual one ({folder})"
         );
     }
+    if let Some(folder) = wanted_added_set(bogdy_core::switches::var("BOGDY_LOD_DEPTH_REJECT").as_deref()) {
+        let (added, refused_here) = add_from_folder(dir, folder, &mut files);
+        refused += refused_here;
+        tracing::info!(
+            folder = %dir.join(folder).display(),
+            added,
+            "shader replacements: programs a switch adds are used ({folder})"
+        );
+    }
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
@@ -548,6 +557,40 @@ fn wanted_variants(cap: Option<&str>, merge: Option<&str>, guard: Option<&str>) 
         folders.push("shadow-merge");
     }
     folders
+}
+
+/// V3.1, AMD set only (`apps/bogdy/build.rs` `AMD_ADDED_SETS`): the folder of programs a switch adds to the set.
+/// `BOGDY_LOD_DEPTH_REJECT=1` (`on`): `lod-depth`, the 13 LOD crossfade pixel programs of PR #403 (DominickDuh,
+/// #303) that drop the dither's pixels by a depth reject instead of `discard` (RX 7000 hangs in these draws).
+/// Off by default: without the switch the translator's programs run, as in V3.0.
+fn wanted_added_set(lod_depth: Option<&str>) -> Option<&'static str> {
+    lod_depth.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on")).then_some("lod-depth")
+}
+
+/// The programs of `dir\<folder>` join the set; one the set already has keeps the usual form (a switch that
+/// adds programs never replaces a usual replacement). (How many were added, and how many were refused.)
+fn add_from_folder(dir: &Path, folder: &str, files: &mut HashMap<ReplacementKey, File>) -> (usize, u64) {
+    let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
+        return (0, 0);
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    paths.sort();
+    let (mut added, mut refused) = (0, 0);
+    for path in paths {
+        match load(&path) {
+            Ok((key, form)) => {
+                if let std::collections::hash_map::Entry::Vacant(slot) = files.entry(key) {
+                    slot.insert(form);
+                    added += 1;
+                }
+            }
+            Err(why) => {
+                refused += 1;
+                tracing::warn!(file = %path.display(), "shader replacement refused: {why}; not added");
+            }
+        }
+    }
+    (added, refused)
 }
 
 /// The programs of `dir\<folder>` take the place of the same programs read from `dir`, with the structure
@@ -1368,6 +1411,33 @@ mod tests {
             super::wanted_variants(Some("0"), Some("1"), Some("1")),
             ["rt-uncapped", "hit-guard", "rt-uncapped-hit-guard", "shadow-merge"]
         );
+    }
+
+    #[test]
+    fn the_lod_depth_set_is_added_only_when_asked_for() {
+        assert_eq!(super::wanted_added_set(None), None);
+        assert_eq!(super::wanted_added_set(Some("0")), None);
+        assert_eq!(super::wanted_added_set(Some("off")), None);
+        assert_eq!(super::wanted_added_set(Some("")), None);
+        assert_eq!(super::wanted_added_set(Some("1")), Some("lod-depth"));
+        assert_eq!(super::wanted_added_set(Some(" ON ")), Some("lod-depth"));
+        let mut files = std::collections::HashMap::new();
+        assert_eq!(super::add_from_folder(std::path::Path::new("Z:\\no\\such\\folder"), "lod-depth", &mut files), (0, 0));
+    }
+
+    // PR #403's sources stay out of the usual AMD set: only the switch adds them.
+    #[test]
+    fn the_lod_depth_sources_are_not_in_the_usual_amd_set() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders");
+        let added: Vec<_> = std::fs::read_dir(root.join("replace-amd-lod-depth"))
+            .expect("shaders/replace-amd-lod-depth")
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(added.len(), 13, "{added:?}");
+        for name in added {
+            assert!(!root.join("replace-amd").join(&name).exists(), "{name:?} is in the usual set");
+        }
     }
 
     #[test]

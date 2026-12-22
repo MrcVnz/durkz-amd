@@ -47,7 +47,7 @@ mod windows;
 
 pub use crash::{
     locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,
-    report_unhandled_crashes, set_crash_context,
+    report_unhandled_crashes, set_crash_context, set_on_unhandled,
 };
 pub use parachute_guard::enable_parachute_guard;
 pub use script_guard::{enable_script_guard, recovered as script_guard_recovered};

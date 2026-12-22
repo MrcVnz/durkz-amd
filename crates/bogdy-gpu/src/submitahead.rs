@@ -69,8 +69,20 @@ fn wanted(value: Option<&str>, aggressive: bool) -> bool {
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let value = std::env::var("BOGDY_SUBMIT_AHEAD").ok();
-        let by_profile = value.as_deref().is_none_or(|v| v.trim().is_empty()) && crate::cpuprofile::aggressive();
+        // V3.1 (T1): read as every other switch (the environment, else the settings file); V3.0
+        // read only the environment, so `BOGDY_SUBMIT_AHEAD=0` in the settings did nothing.
+        let value = bogdy_core::switches::var("BOGDY_SUBMIT_AHEAD");
+        let mut by_profile = value.as_deref().is_none_or(|v| v.trim().is_empty()) && crate::cpuprofile::aggressive();
+        // V3.1 (T1): the start after a device removal runs without the profile's submit ahead
+        // (tequila b7b8288 turned it off for traces over bottom levels not built yet; the V3.0
+        // hangs at ~30 s, #342/#330/#339, are not explained yet): a set switch still wins.
+        if by_profile && after_tdr_off() && crate::host::take_submit_ahead_note() {
+            tracing::warn!(
+                "submit ahead: the last run lost the device; off for this start (BOGDY_SUBMIT_AHEAD=1 keeps it, \
+                 BOGDY_SUBMIT_AHEAD_AFTER_TDR=keep leaves the profile's default)"
+            );
+            by_profile = false;
+        }
         if !wanted(value.as_deref(), by_profile) {
             return false;
         }
@@ -85,6 +97,12 @@ pub(crate) fn on() -> bool {
         );
         true
     })
+}
+
+/// V3.1 (T1) `BOGDY_SUBMIT_AHEAD_AFTER_TDR` (`keep`: off): whether the start after a device
+/// removal drops the aggressive profile's submit ahead.
+fn after_tdr_off() -> bool {
+    !bogdy_core::switches::var("BOGDY_SUBMIT_AHEAD_AFTER_TDR").is_some_and(|v| v.trim().eq_ignore_ascii_case("keep"))
 }
 
 /// A call queued for `bogdy-submit-ahead`.

@@ -271,6 +271,8 @@ pub fn run(
     // The settings file before the hooks that read it.
     bogdy_hle::settings::load(bogdy_hle::runtime::title().settings_file());
     bogdy_loader::report_crashes();
+    // A crash leaves the pads as a quit does: motors still, triggers free.
+    bogdy_loader::set_on_unhandled(bogdy_hle::modules::gameinput::shutdown_after_crash);
     if std::env::var_os("BOGDY_PARACHUTE_GUARD").is_some_and(|value| value == "1") {
         if bogdy_loader::enable_parachute_guard(&hash, image.base()) {
             tracing::info!("parachute mission guard enabled");
@@ -342,6 +344,7 @@ pub fn run(
     bogdy_hle::native_actions::install_for(&hash, image.base());
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
+    crate::phase_queue::install(&hash, image.base());
     crate::hooks::frame_ticks(&hash, image.base());
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());

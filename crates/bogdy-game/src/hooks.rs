@@ -1274,6 +1274,50 @@ pub struct Hooks {
     /// The aim and speed vignette's two blocks (`apps/bogdy` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
     pub population: Option<Population>,
+    /// The title's ring of parallel render-phase jobs (`apps/bogdy`
+    /// `phase_queue.rs`: a full ring waits for room, lighting taken first).
+    pub phase_jobs: Option<PhaseJobs>,
+}
+
+/// The title's ring of 128 parallel render-phase jobs that the recording
+/// threads take from, and where it pushes onto it. Offsets from
+/// Jarvis-69/vodka-rdna2-21x9 (Edynu, 5ef57496 and cf1d4470,
+/// GPL-3.0-or-later; see NOTICE.md), same image (its BLAKE3).
+#[derive(Debug, Clone, Copy)]
+pub struct PhaseJobs {
+    /// The title's functions that take and let go the ring's lock
+    /// (`lock(&lock)`, `unlock(&lock)`).
+    pub lock_fn: usize,
+    pub unlock_fn: usize,
+    /// The ring of 128 job pointers (a null one ends a thread's turn), the
+    /// index of the last one taken, the number queued and the index of the
+    /// last one pushed (all i32 but the ring).
+    pub ring: usize,
+    pub taken: usize,
+    pub queued: usize,
+    pub pushed: usize,
+    /// The offset in a job's slot of its phase's number (32 bits).
+    pub id: usize,
+    /// The spare command-buffer chunk tokens (i32) that `cmd_chunk_new`
+    /// hands to a job past its round's fifth.
+    pub spare_chunks: usize,
+    /// Where the title pushes onto the ring after taking its lock: `mov eax,
+    /// [queued]`, `cmp eax, 80h`, `jz <full>` (17 bytes). At a full ring the
+    /// title lets the lock go and goes on without the entry.
+    pub full_checks: &'static [QueueFullCheck],
+}
+
+/// One of [`PhaseJobs::full_checks`].
+#[derive(Debug, Clone, Copy)]
+pub struct QueueFullCheck {
+    pub rva: usize,
+    /// The 17 bytes there.
+    pub old: &'static [u8],
+    /// The register that holds the lock's address there: `rdi`, else `rbx`.
+    pub lock_in_rdi: bool,
+    /// Whether `r14` holds the entry pushed there (a job's slot); else the
+    /// entry is a null.
+    pub slot_in_r14: bool,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -2168,6 +2212,39 @@ const HOOKS: &[Hooks] = &[Hooks {
             entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05],
             rip_relative: &[4],
         },
+    }),
+    phase_jobs: Some(PhaseJobs {
+        lock_fn: 0x4E9_B640,
+        unlock_fn: 0x4E9_B630,
+        ring: 0x9C3_BA30,
+        taken: 0x9C3_BE4C,
+        queued: 0x9C3_BE50,
+        pushed: 0x9C3_BE48,
+        id: 8,
+        spare_chunks: 0x9C3_D7EC,
+        full_checks: &[
+            // `frame_run_render_phases`, a barrier's nulls (one a thread).
+            QueueFullCheck {
+                rva: 0x43C_3B46,
+                old: &[0x8B, 0x05, 0x04, 0x83, 0x87, 0x05, 0x3D, 0x80, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xAE, 0x00, 0x00, 0x00],
+                lock_in_rdi: false,
+                slot_in_r14: false,
+            },
+            // `frame_run_render_phases`, a parallel phase's job.
+            QueueFullCheck {
+                rva: 0x43C_3C7C,
+                old: &[0x8B, 0x05, 0xCE, 0x81, 0x87, 0x05, 0x3D, 0x80, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xA5, 0x03, 0x00, 0x00],
+                lock_in_rdi: false,
+                slot_in_r14: true,
+            },
+            // The recording threads' shutdown, a null a thread.
+            QueueFullCheck {
+                rva: 0x43C_3155,
+                old: &[0x8B, 0x05, 0xF5, 0x8C, 0x87, 0x05, 0x3D, 0x80, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xE3, 0x00, 0x00, 0x00],
+                lock_in_rdi: true,
+                slot_in_r14: false,
+            },
+        ],
     }),
 }];
 
