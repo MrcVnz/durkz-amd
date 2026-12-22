@@ -358,9 +358,36 @@ function Set-BogdyOutputSize {
     }
     $size = if ($picked) { $saved } elseif ($mode) { $mode.Resolution } else { $saved }
     if (-not $size) { return }
+    # Durkz-AMD: a size larger than the display is fitted to it when it was not picked by hand (the template's
+    # 2560x1440), and also when it was while frame generation is chosen: frame generation refuses a picture larger
+    # than the window (a 1440p output on a 1080p desktop never generated), and a swap chain larger than the monitor
+    # loses tearing and the driver's frame pacing. DURKZ_KEEP_PICKED_SIZE=1 keeps a picked size anyway. Only this
+    # start's BOGDY_RESOLUTION changes; the settings file keeps what was picked.
+    $generator = @($env:BOGDY_FRAME_GENERATOR_START, $env:BOGDY_FRAME_GENERATOR, (Get-BogdySavedSetting -Data $Data -Key 'frame_generator')) |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+    $withFg = "$generator".Trim() -match '^(fsr|xess)$'
+    $fit = (-not $picked) -or ($withFg -and $env:DURKZ_KEEP_PICKED_SIZE -ne '1')
+    $fittedToDisplay = $false
+    if ($fit -and $size -match '^(\d+)x(\d+)$') {
+        $want = @([int]$Matches[1], [int]$Matches[2])
+        $screen = $null
+        try {
+            $screen = Get-CimInstance Win32_VideoController -ErrorAction Stop |
+                Where-Object { $_.CurrentHorizontalResolution -gt 0 -and $_.CurrentVerticalResolution -gt 0 } |
+                Sort-Object { [long]$_.CurrentHorizontalResolution * $_.CurrentVerticalResolution } -Descending |
+                Select-Object -First 1
+        } catch {}
+        if ($screen -and ($want[0] -gt $screen.CurrentHorizontalResolution -or $want[1] -gt $screen.CurrentVerticalResolution)) {
+            $fitted = "$($screen.CurrentHorizontalResolution)x$($screen.CurrentVerticalResolution)"
+            $keep = if ($picked) { 'DURKZ_KEEP_PICKED_SIZE=1 keeps yours' } else { 'pick a size in F10 to keep yours' }
+            Write-Host "Output size $size is larger than the display ($fitted): $fitted used, so frame generation can run ($keep)."
+            $size = $fitted
+            $fittedToDisplay = $true
+        }
+    }
     $env:BOGDY_RESOLUTION = $size
     $env:VICTORY_RESOLUTION_SOURCE = if ($picked) { 'picked' } else { 'default' }
-    Write-Host "Output size $size ($(if ($picked) { 'picked in the F10 menu' } elseif ($mode) { 'picture mode' } else { 'settings file' }))."
+    Write-Host "Output size $size ($(if ($fittedToDisplay) { 'fitted to the display' } elseif ($picked) { 'picked in the F10 menu' } elseif ($mode) { 'picture mode' } else { 'settings file' }))."
 }
 
 function Test-BogdyOlderRadeon {

@@ -311,6 +311,10 @@ fn worker() {
             std::process::abort();
         }
         add(RUN_US, began.elapsed().as_micros() as u64);
+        // Durkz-AMD: the worker's own processor time so far, for the line's
+        // "of it on the processor": time running here past it was a wait
+        // (the driver holding ExecuteCommandLists while the card is behind).
+        WORKER_CPU_100NS.store(thread_cpu_100ns(), Relaxed);
         {
             let mut line = lock();
             line.done += 1;
@@ -320,12 +324,46 @@ fn worker() {
     }
 }
 
+/// Durkz-AMD: `bogdy-submit-ahead`'s processor time (kernel and user, 100 ns
+/// units) as of its last run, and as of the last line.
+static WORKER_CPU_100NS: AtomicU64 = AtomicU64::new(0);
+static WORKER_CPU_AT_LINE: AtomicU64 = AtomicU64::new(0);
+
+/// This thread's processor time so far, in 100 ns units (0 where unknown).
+fn thread_cpu_100ns() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let (mut a, mut b, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        // SAFETY: this thread's pseudo-handle and structures of ours.
+        if unsafe { GetThreadTimes(GetCurrentThread(), &mut a, &mut b, &mut kernel, &mut user) }.is_err() {
+            return 0;
+        }
+        let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+        t(kernel) + t(user)
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// The worker's processor ms per frame since the last line, and the share of
+/// its running time they are (`run_us`: its running time over the window).
+fn on_processor(cpu_100ns: u64, run_us: u64, frames: f64) -> (f64, f64) {
+    let cpu_us = cpu_100ns / 10;
+    let share = if run_us == 0 { 0.0 } else { (cpu_us as f64 / run_us as f64).min(1.0) };
+    (cpu_us as f64 / 1e3 / frames, share * 100.0)
+}
+
 /// Logs per-frame `BOGDY_SUBMIT_AHEAD` telemetry alongside the periodic frame line.
 pub(crate) fn line(frames: f64) {
     if !on() || frames <= 0.0 {
         return;
     }
     let s: [u64; N] = std::array::from_fn(|i| STATS[i].swap(0, Relaxed));
+    let cpu_now = WORKER_CPU_100NS.load(Relaxed);
+    let cpu = cpu_now.saturating_sub(WORKER_CPU_AT_LINE.swap(cpu_now, Relaxed));
+    let (cpu_ms, cpu_share) = on_processor(cpu, s[RUN_US], frames);
     let per = |v: u64| v as f64 / frames;
     let ms = |us: u64| us as f64 / 1e3 / frames;
     let runs = s[RUNS].max(1);
@@ -336,8 +374,9 @@ pub(crate) fn line(frames: f64) {
         "submit ahead (BOGDY_SUBMIT_AHEAD), a frame over {frames:.0} frames: {:.1} title submissions ({:.1} lists) \
          and {:.1} signals and waits behind them; on the title's threads {:.3} ms taking the lists, {:.3} ms waiting \
          at present ({:.1}), {:.3} at a fence ({:.1}), {:.3} at queue release ({:.1}), {:.3} elsewhere ({:.1}), \
-         {:.3} for room in a full line ({:.1}); on bogdy-submit-ahead {:.3} ms running them, begun {:.3} ms after \
-         enqueue on average and {:.3} at most, {} runs over 8 ms late; at most {} calls waiting",
+         {:.3} for room in a full line ({:.1}); on bogdy-submit-ahead {:.3} ms running them ({cpu_ms:.3} ms of it \
+         on the processor, {cpu_share:.0}%: the rest waited, as for the driver while the card is behind), begun \
+         {:.3} ms after enqueue on average and {:.3} at most, {} runs over 8 ms late; at most {} calls waiting",
         per(s[CALLS]),
         per(s[LISTS]),
         per(s[OTHER]),
@@ -362,7 +401,17 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DONE, Drain, PUSHED, Work, opted_value, pending, push, wait_all};
+    use super::{DONE, Drain, PUSHED, Work, on_processor, opted_value, pending, push, wait_all};
+
+    /// Durkz-AMD: the worker's processor share of its running time.
+    #[test]
+    fn the_worker_share_on_the_processor() {
+        // 10 frames, 400 ms running, 100 ms on the processor: 10 ms a frame, 25%.
+        let (ms, share) = on_processor(1_000_000, 400_000, 10.0);
+        assert!((ms - 10.0).abs() < 1e-9 && (share - 25.0).abs() < 1e-9);
+        assert_eq!(on_processor(5, 0, 1.0).1, 0.0);
+        assert_eq!(on_processor(10_000_000, 100, 1.0).1, 100.0, "clamped");
+    }
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
 

@@ -135,9 +135,18 @@ fn generation_fixed_off(value: Option<&str>) -> bool {
     value.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"))
 }
 
-/// What `BOGDY_FSR_FG_PROXY_HUDLESS` says: off unless `1`/`on` (unset = as V2.6).
-fn hudless_switch(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim), Some("1" | "on" | "true" | "yes"))
+/// What `BOGDY_FSR_FG_PROXY_HUDLESS` says: `1`/`on` yes, `0`/`off` no; unset
+/// (or anything else) follows the colour without the interface itself
+/// (`hudless`: `BOGDY_FSR_HUDLESS`, the F10 row "FSR HUDless"). Durkz-AMD:
+/// before, unset meant off, so the F10 row alone captured the copy every
+/// frame and AMD's swap chain never got it (HUD doubled in generated
+/// pictures); the start script set both, a launcher's direct start neither.
+fn hudless_switch(value: Option<&str>, hudless: bool) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()) {
+        Some(v) if matches!(v.as_str(), "1" | "on" | "true" | "yes") => true,
+        Some(v) if matches!(v.as_str(), "0" | "off" | "false" | "no") => false,
+        _ => hudless,
+    }
 }
 
 /// V2.7, AMD (`BOGDY_FSR_FG_PROXY_HUDLESS=1`, opt-in; unset = as V2.6): under AMD's swap
@@ -148,7 +157,12 @@ fn hudless_switch(value: Option<&str>) -> bool {
 /// doubled, the reason the package keeps this swap chain off.
 pub(crate) fn hudless_wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| hudless_switch(bogdy_core::switches::var("BOGDY_FSR_FG_PROXY_HUDLESS").as_deref()))
+    *ON.get_or_init(|| {
+        hudless_switch(
+            bogdy_core::switches::var("BOGDY_FSR_FG_PROXY_HUDLESS").as_deref(),
+            crate::hudless::fsr_hudless(),
+        )
+    })
 }
 
 /// The context of AMD's swap chain once [`wrap`] made it (0: none); kept for the run.
@@ -166,8 +180,14 @@ pub(crate) fn proxy() -> bool {
 /// runtime took it and failed, and the caller makes its own again.
 pub(crate) fn wrap(swap_chain: IDXGISwapChain3, queue: &ID3D12CommandQueue) -> Result<IDXGISwapChain3, Option<IDXGISwapChain3>> {
     if !proxy_asked() || proxy() {
+        if !proxy_asked() {
+            crate::antilag::no_swap_chain_signals();
+        }
         return Err(Some(swap_chain));
     }
+    // Until AMD's is made and given the context: the layer's own swap chain
+    // signals no frame types.
+    crate::antilag::no_swap_chain_signals();
     let Some(api) = ffx::api() else {
         tracing::warn!("FSR frame generation: AMD's swap chain was asked for, but there is no FidelityFX runtime");
         return Err(Some(swap_chain));
@@ -208,6 +228,7 @@ pub(crate) fn wrap(swap_chain: IDXGISwapChain3, queue: &ID3D12CommandQueue) -> R
     let back = unsafe { IDXGISwapChain4::from_raw(raw) };
     SWAP_CONTEXT.store(handle as usize, Relaxed);
     take_waitable(&back);
+    crate::antilag::give_to_swap_chain(&back);
     tune_pacing(api, &mut handle);
     let provider = ffx::provider(&mut handle).unwrap_or_else(|| "?".to_owned());
     tracing::info!(provider, "FSR frame generation: AMD's swap chain presents and paces the frames");
@@ -613,11 +634,15 @@ mod tests {
 
     #[test]
     fn should_hand_the_colour_without_the_interface_only_when_turned_on() {
-        assert!(!hudless_switch(None));
-        assert!(hudless_switch(Some(" 1 ")));
-        assert!(hudless_switch(Some("on")));
-        assert!(!hudless_switch(Some("0")));
-        assert!(!hudless_switch(Some("off")));
+        // Unset: as the F10 row (the copy itself) says.
+        assert!(!hudless_switch(None, false));
+        assert!(hudless_switch(None, true));
+        assert!(hudless_switch(Some("auto"), true));
+        // Set: wins either way.
+        assert!(hudless_switch(Some(" 1 "), false));
+        assert!(hudless_switch(Some("on"), false));
+        assert!(!hudless_switch(Some("0"), true));
+        assert!(!hudless_switch(Some("OFF"), true));
     }
 
     #[test]

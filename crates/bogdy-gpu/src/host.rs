@@ -3200,7 +3200,10 @@ fn fail_after(mut text: String, runs: &[&HostList]) -> ! {
     let collect = || {
         if !runs.is_empty() {
             format!("{}{}", host.removal_data(runs), last_notes(runs))
-        } else if dred_on() {
+        } else if dred_hw_on() {
+            // Hardware DRED is also on for `BOGDY_D3D12_DRED=hw`, `BOGDY_AMD_DRED`
+            // and the start after a removal: its breadcrumbs and page fault
+            // are read whichever thread sees the removal first.
             host.removal_data(&[])
         } else {
             String::new()
@@ -17737,6 +17740,24 @@ impl Host {
     pub(crate) fn upload_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
+        if let Some(made) = self.upload_buffer_once(pool, size, false) {
+            return Some(made);
+        }
+        // Durkz-AMD: out of upload memory the bytes of the caller would be
+        // dropped (a heap range or a buffer's copy never reaching the card).
+        // The upload arenas idle in every user's queue are let go first (their
+        // pieces finished: `Staging::trim` with no idle time), which gives
+        // their room back to the heap pools and the system, and it is tried once
+        // more. The trims only take free locks.
+        let (finished, now) = (finished(), now_ms());
+        crate::shadow::trim_uploads(finished, now, 0);
+        crate::heapfeed::trim_uploads(finished, now, 0);
+        UPLOAD_RETRIES.fetch_add(1, Ordering::Relaxed);
+        self.upload_buffer_once(pool, size, true)
+    }
+
+    #[track_caller]
+    fn upload_buffer_once(&self, pool: Pool, size: u64, last: bool) -> Option<(ID3D12Resource, *mut u8)> {
         // A piece of a heap of ours (`crate::heaps`): the CPU fills what it
         // sends, so what the piece held before does not matter.
         if let Some(buffer) = crate::heaps::buffer(
@@ -17799,12 +17820,23 @@ impl Host {
                 data.cast(),
             )),
             Err(e) => {
-                tracing::warn!(error = %e, size, "host buffers: no upload buffer");
+                if last {
+                    tracing::warn!(
+                        error = %e,
+                        size,
+                        retries = UPLOAD_RETRIES.load(Ordering::Relaxed),
+                        "host buffers: no upload buffer, even after the idle upload arenas were let go"
+                    );
+                }
                 None
             }
         }
     }
 }
+
+/// Durkz-AMD: upload buffers asked again after letting idle arenas go
+/// ([`Host::upload_buffer`]).
+static UPLOAD_RETRIES: AtomicU64 = AtomicU64::new(0);
 
 /// The swap chain formats a presented texture can be copied into: its own
 /// family's.
@@ -18155,10 +18187,11 @@ impl Meter {
             let at = |sorted: &[u32], share: f64| {
                 f64::from(sorted[((sorted.len() - 1) as f64 * share).round() as usize]) / 1e3
             };
+            let (low1, low01) = crate::frametimes::lows(&times);
             tracing::info!(
                 "times between presents over {} frames: shortest {:.1} ms, median {:.1}, 95th percentile {:.1}, 99th \
                  {:.1}, longest {:.1}; change from one to the next: median {:.1} ms, 95th percentile {:.1}, largest {:.1}; \
-                 total interval {} us",
+                 total interval {} us; 1% low {low1:.1} fps, 0.1% low {low01:.1} fps",
                 times.len(),
                 at(&times, 0.0),
                 at(&times, 0.5),
@@ -18208,6 +18241,10 @@ impl Meter {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             frame_dt_us = dt_us;
             self.intervals.push(dt_us);
+            // Durkz-AMD: the run's histogram (not the start's pipeline hold).
+            if !crate::pipeline::startup_active() {
+                crate::frametimes::rendered(dt_us);
+            }
             if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active() {
                 // Samples overlap across workers and nested waits. They
                 // cannot be summed or subtracted from wall-clock time.
@@ -19617,6 +19654,7 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 pub(crate) fn presented(result: windows::core::HRESULT) {
     crate::prof::role(crate::prof::ROLE_PRESENT);
     crate::overlay::perf::presented();
+    crate::frametimes::presented();
     if result.0 == 0 {
         return;
     }

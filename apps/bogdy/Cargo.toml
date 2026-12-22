@@ -29,6 +29,8 @@ walkdir.workspace = true
 bogdy-tracy.workspace = true
 bogdy-ultrawide.workspace = true
 tracing.workspace = true
+# Durkz-AMD: the job that ends the start script with this process (viascript.rs).
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
 
 [features]
 replay = ["bogdy-gpu/replay"]

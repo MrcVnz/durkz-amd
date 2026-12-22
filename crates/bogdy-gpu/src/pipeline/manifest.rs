@@ -186,6 +186,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_FSR_FG_PROXY_HUDLESS",
     // V2.8 wave C (presentation, frame generation and memory only; no pipeline follows from them).
     "BOGDY_FG_ADAPT",
+    // Durkz-AMD: the base frame cap under frame generation (`crate::fgcap`).
+    "BOGDY_FG_BASE_CAP",
     "BOGDY_FG_ADAPT_MIN_BASE",
     "BOGDY_FG_ADAPT_HOLD_MS",
     "BOGDY_FG_ADAPT_MAX_HZ",

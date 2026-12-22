@@ -242,7 +242,14 @@ pub fn status() -> String {
     if !TICK_HOOKED.load(Relaxed) {
         return "This game build has no tick to wait at; left off.".to_owned();
     }
-    if GIVEN.load(Relaxed) != wanted {
+    // What `tick_begin` gives: with frame generation running it is off
+    // (`BOGDY_ANTILAG_WITH_FG`), which is said, not "given at the next frame".
+    let fg = fg_running();
+    let paused = paused_for_fg(wanted, fg, with_fg());
+    if paused != wanted && GIVEN.load(Relaxed) == paused {
+        return "Paused while frame generation runs (BOGDY_ANTILAG_WITH_FG=1 keeps it on).".to_owned();
+    }
+    if GIVEN.load(Relaxed) != with_base_cap(paused, fg, crate::fgcap::target_now()) {
         return "Given to the driver at the title's next frame.".to_owned();
     }
     match API.get() {
@@ -311,7 +318,59 @@ fn give(wanted: u64) {
         }
     };
     ACTIVE.store(active, Relaxed);
+    // Durkz-AMD: what AMD's swap chain reads at each present ([`give_to_swap_chain`]).
+    let iface = if active { API.get().and_then(|a| a.as_ref().ok()).map_or(0, |a| a.iface) } else { 0 };
+    FFX_CONTEXT.store(iface, Relaxed);
     GIVEN.store(wanted, Relaxed);
+}
+
+/// Durkz-AMD: the context AMD's frame generation swap chain is given
+/// ([`give_to_swap_chain`]). Its first word is the driver's interface while
+/// the mode is on, else 0. The swap chain (`amd_fidelityfx_framegeneration_dx12`,
+/// FSR 4.0.2, read in its code) reads that word at every present and, when
+/// it is not 0, signals the picture's type (`UpdateAntiLagState`, version 2,
+/// flags 4, plus 8 for a generated one) just before presenting it; it reads
+/// nothing else of the context.
+static FFX_CONTEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The swap chain's private data `IID_IFfxAntiLag2Data`: the context and
+/// whether it is used (16 bytes, the size the swap chain asks for).
+#[repr(C)]
+struct FfxAntiLag2Data {
+    context: *const c_void,
+    enabled: bool,
+}
+
+const _: () = assert!(size_of::<FfxAntiLag2Data>() == 16 && std::mem::offset_of!(FfxAntiLag2Data, enabled) == 8);
+
+/// `IID_IFfxAntiLag2Data` (in the swap chain's code at its one look-up).
+const IID_FFX_ANTILAG2_DATA: GUID = GUID::from_u128(0x5083ae5b_8070_4fca_8ee5_3582dd367d13);
+
+/// Whether AMD's swap chain signals the frame types ([`give_to_swap_chain`]
+/// succeeded on the swap chain now presenting).
+static SWAP_CHAIN_SIGNALS: AtomicBool = AtomicBool::new(false);
+
+/// Durkz-AMD: the swap chain presenting is not AMD's (`crate::fsrfg_proxy::wrap`).
+pub(crate) fn no_swap_chain_signals() {
+    SWAP_CHAIN_SIGNALS.store(false, Relaxed);
+}
+
+/// Durkz-AMD: AMD's frame generation swap chain (`crate::fsrfg_proxy::wrap`)
+/// is given our context, so that with Anti-Lag 2 on it tells the driver which
+/// picture is generated, as the SDK's integration does. Without it Anti-Lag 2
+/// with frame generation held 20-180 ms of a frame in reported lock-ups.
+pub(crate) fn give_to_swap_chain(swap: &windows::Win32::Graphics::Dxgi::IDXGISwapChain4) {
+    let data = FfxAntiLag2Data { context: std::ptr::from_ref(&FFX_CONTEXT).cast(), enabled: true };
+    // SAFETY: plain data copied by the call; the context it points at is a static.
+    let given = unsafe {
+        swap.SetPrivateData(&IID_FFX_ANTILAG2_DATA, size_of::<FfxAntiLag2Data>() as u32, (&raw const data).cast())
+    };
+    let ok = given.is_ok();
+    SWAP_CHAIN_SIGNALS.store(ok, Relaxed);
+    tracing::info!(
+        ok,
+        "Anti-Lag 2: AMD's frame generation swap chain signals each picture's type (generated or the title's)"
+    );
 }
 
 /// The SDK's `Initialize`: the driver's interface for the host device, in
@@ -395,16 +454,41 @@ static REFUSED: AtomicU64 = AtomicU64::new(0);
 /// frame. (Since V1.4 our mode is never asked to be on, see [`changed`]: this
 /// keeps the pair from coming back with it.)
 fn with_fg() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = asked(bogdy_core::switches::var("BOGDY_ANTILAG_WITH_FG").as_deref());
+    static SWITCH: OnceLock<Option<bool>> = OnceLock::new();
+    let switch = *SWITCH.get_or_init(|| {
+        let text = bogdy_core::switches::var("BOGDY_ANTILAG_WITH_FG");
+        let set = text.as_deref().map(|t| asked(Some(t)));
         tracing::info!(
-            on,
-            "Anti-Lag 2 with frame generation (BOGDY_ANTILAG_WITH_FG; default 0 = paused while frame generation runs)"
+            switch = ?set,
+            "Anti-Lag 2 with frame generation (BOGDY_ANTILAG_WITH_FG; unset: on where AMD's swap chain signals the \
+             frame types, else paused while frame generation runs; 0 = paused)"
         );
-        
-        on
-    })
+        set
+    });
+    with_fg_for(switch, SWAP_CHAIN_SIGNALS.load(Relaxed))
+}
+
+/// Durkz-AMD: the switch where it is set; unset, on only where AMD's swap
+/// chain signals the frame types ([`give_to_swap_chain`]), the case the
+/// SDK's integration covers.
+const fn with_fg_for(switch: Option<bool>, signals: bool) -> bool {
+    match switch {
+        Some(on) => on,
+        None => signals,
+    }
+}
+
+/// Durkz-AMD: with frame generation and no frame limit of the user's, the
+/// base cap (`crate::fgcap`) as the driver's limit, so its wait does the
+/// holding and no second wait follows it.
+fn with_base_cap(wanted: u64, fg: bool, cap: Option<u32>) -> u64 {
+    if wanted >= NONE {
+        return wanted;
+    }
+    match (unword(wanted), cap) {
+        ((true, 0), Some(fps)) if fg => word(true, fps),
+        _ => wanted,
+    }
 }
 
 /// Whether frame generation runs (FSR's by hand, or XeSS's).
@@ -427,11 +511,21 @@ const fn paused_for_fg(wanted: u64, fg: bool, with_fg: bool) -> u64 {
 pub fn tick_begin() {
     let wanted = wanted();
     // (only looked at with the mode asked on: off, the tick is as before)
-    let wanted = if wanted < NONE && unword(wanted).0 { paused_for_fg(wanted, fg_running(), with_fg()) } else { wanted };
+    let wanted = if wanted < NONE && unword(wanted).0 {
+        let fg = fg_running();
+        with_base_cap(paused_for_fg(wanted, fg, with_fg()), fg, crate::fgcap::target_now())
+    } else {
+        wanted
+    };
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
     }
-    let Some(api) = active() else { return };
+    let Some(api) = active() else {
+        // Durkz-AMD: with no driver wait here, the base cap under frame
+        // generation (`crate::fgcap`; nothing without generation).
+        crate::fgcap::tick();
+        return;
+    };
     let _zone = bogdy_tracy::zone!("Anti-Lag 2: the driver's wait before the game tick");
     let before = Instant::now();
     // Null: the latency-reducing wait (S_OK or S_FALSE).
@@ -492,6 +586,37 @@ pub(crate) fn line() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Durkz-AMD: unset, Anti-Lag 2 stays on with frame generation only where
+    /// AMD's swap chain signals the frame types; the switch decides when set.
+    #[test]
+    fn with_fg_follows_the_swap_chain_unless_the_switch_says() {
+        assert!(with_fg_for(None, true));
+        assert!(!with_fg_for(None, false));
+        assert!(!with_fg_for(Some(false), true));
+        assert!(with_fg_for(Some(true), false));
+    }
+
+    /// Durkz-AMD: the base cap becomes the driver's limit only with the mode
+    /// on, frame generation running and no limit of the user's.
+    #[test]
+    fn the_base_cap_is_the_drivers_limit_only_in_its_case() {
+        assert_eq!(with_base_cap(word(true, 0), true, Some(80)), word(true, 80));
+        assert_eq!(with_base_cap(word(true, 60), true, Some(80)), word(true, 60), "the user's limit wins");
+        assert_eq!(with_base_cap(word(true, 0), false, Some(80)), word(true, 0), "no generation");
+        assert_eq!(with_base_cap(word(false, 0), true, Some(80)), word(false, 0), "paused");
+        assert_eq!(with_base_cap(word(true, 0), true, None), word(true, 0));
+        assert_eq!(with_base_cap(NONE, true, Some(80)), NONE);
+    }
+
+    /// Durkz-AMD: the context's first word is all the swap chain reads.
+    #[test]
+    fn the_swap_chain_context_is_the_interface_word() {
+        FFX_CONTEXT.store(0x1234, Relaxed);
+        // SAFETY: a static's first word.
+        assert_eq!(unsafe { *std::ptr::from_ref(&FFX_CONTEXT).cast::<usize>() }, 0x1234);
+        FFX_CONTEXT.store(0, Relaxed);
+    }
 
     #[test]
     fn should_ask_for_the_mode_only_when_the_switch_says_on() {

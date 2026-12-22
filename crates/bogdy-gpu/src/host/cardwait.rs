@@ -104,11 +104,9 @@ pub(super) fn wait(event: HANDLE, what: &str, on_slow: impl FnOnce()) {
     let bound = bound();
     let mut on_slow = Some(on_slow);
     loop {
-        let slice = if mode == Mode::Watchdog {
-            1000
-        } else {
-            INFINITE
-        };
+        // `report` looks every second too (removal, slow-wait note); only
+        // the bound's failure is the watchdog's own.
+        let slice = if mode == Mode::Off { INFINITE } else { 1000 };
         // SAFETY: the caller owns this event for the duration of the wait.
         let result = unsafe { WaitForSingleObject(event, slice) };
         if result == WAIT_OBJECT_0 {
@@ -144,7 +142,7 @@ pub(super) fn wait(event: HANDLE, what: &str, on_slow: impl FnOnce()) {
                 );
             }
         }
-        if bound.is_some_and(|bound| elapsed >= bound) {
+        if mode == Mode::Watchdog && bound.is_some_and(|bound| elapsed >= bound) {
             let context = format!(
                 "card wait for {what} exceeded BOGDY_CARD_WAIT_BOUND_S after {} s, submissions started {}, finished {}",
                 elapsed.as_secs(),

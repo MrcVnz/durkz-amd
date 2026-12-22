@@ -22,6 +22,8 @@ mod shader;
 mod subrender;
 mod subrender_order;
 mod translate;
+// Durkz-AMD: a game run started without the start script goes through it.
+mod viascript;
 mod weather;
 
 // `release-logs` removes every debug and trace call: a diagnostics or Tracy
@@ -317,7 +319,24 @@ fn main() -> Result<()> {
     // V3.0 (T2): mimalloc's figures in the log at the end of the run.
     #[cfg(windows)]
     bogdy_gpu::allocrate::set_end_stats(allocator_end_stats);
-    bogdy_core::logging::init();
+    // Durkz-AMD: a game run started without the start script (a launcher's
+    // custom runner naming this executable) goes through the package's own
+    // PLAY_AMD.ps1, for its AMD environment, output size and log.
+    #[cfg(windows)]
+    if viascript::wanted(|k| std::env::var_os(k))
+        && let Some(start) = viascript::parse(&std::env::args_os().collect::<Vec<_>>())
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(code) = viascript::run(&exe, &start)
+    {
+        std::process::exit(code);
+    }
+    // A game run whose stderr goes to no file (a custom runner that starts
+    // the executable itself, or reads it through a pipe it overwrites each
+    // run) also logs to the runner's own folder.
+    let fallback = (is_game_run(std::env::args_os()) && !stderr_is_a_file())
+        .then(|| bogdy_core::logging::direct_run_log(std::env::var_os("LOCALAPPDATA")))
+        .flatten();
+    bogdy_core::logging::init_with_fallback(fallback.as_deref());
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
     #[cfg(all(
@@ -352,6 +371,38 @@ fn main() -> Result<()> {
         std::process::exit(code);
     }
     result
+}
+
+/// `run ... --execute`: the game itself, not a tool command.
+fn is_game_run(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    let _program = args.next();
+    if args.next().is_none_or(|command| command != "run") {
+        return false;
+    }
+    // Arguments after `--` belong to the title.
+    args.take_while(|a| a != "--").any(|a| a == "--execute")
+}
+
+/// Whether stderr goes to a file (the start script's log); not a pipe, a
+/// console window or nothing at all.
+#[cfg(windows)]
+fn stderr_is_a_file() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn GetFileType(file: *mut std::ffi::c_void) -> u32;
+    }
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const FILE_TYPE_DISK: u32 = 1;
+    // SAFETY: plain queries of this process's standard handle; a null or
+    // invalid handle gives FILE_TYPE_UNKNOWN.
+    let kind = unsafe { GetFileType(GetStdHandle(STD_ERROR_HANDLE)) };
+    kind == FILE_TYPE_DISK
+}
+
+#[cfg(not(windows))]
+fn stderr_is_a_file() -> bool {
+    true
 }
 
 /// Exit code: the game's executable is not a build the hook tables know
@@ -557,5 +608,16 @@ mod tests {
             EXIT_UNKNOWN_BUILD,
         ];
         assert_eq!(codes, [20, 21, 22, 23]);
+    }
+
+    #[test]
+    fn only_a_game_run_gets_the_direct_log() {
+        let args = |list: &[&str]| list.iter().map(std::ffi::OsString::from).collect::<Vec<_>>().into_iter();
+        assert!(is_game_run(args(&["durkz-amd.exe", "run", "game.exe", "--execute"])));
+        assert!(is_game_run(args(&["durkz-amd.exe", "run", "--execute", "game.exe", "--", "-x"])));
+        assert!(!is_game_run(args(&["durkz-amd.exe", "run", "game.exe"])));
+        assert!(!is_game_run(args(&["durkz-amd.exe", "run", "game.exe", "--", "--execute"])));
+        assert!(!is_game_run(args(&["durkz-amd.exe", "prepare"])));
+        assert!(!is_game_run(args(&["durkz-amd.exe"])));
     }
 }

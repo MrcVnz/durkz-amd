@@ -630,6 +630,13 @@ pub(crate) fn on_disk(name: &str) -> bool {
     if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name)) {
         return true;
     }
+    // Durkz-AMD: the driver refused blobs of the disk as made by another
+    // driver or adapter: those on disk are stale, so a warm-up makes the
+    // pipeline now (and replaces its entry) instead of passing it over to a
+    // compile on the title's thread at its first draw.
+    if STALE_ON_DISK.load(Relaxed) {
+        return false;
+    }
     let Some(dir) = entries() else { return false };
     if let Some(key) = parse_hex(name) {
         return pack::holds(&key) || disk_index(dir).contains(&key);
@@ -743,6 +750,9 @@ struct Counts {
     /// by the host (and created without it).
     absent: AtomicU64,
     damaged: AtomicU64,
+    /// Durkz-AMD: loads that failed for want of memory or a removed device,
+    /// the blob kept (not counted as refused).
+    load_failed: AtomicU64,
     /// Entries written, and their bytes (header included); writes that
     /// failed; `GetCachedBlob` calls that failed.
     written: AtomicU64,
@@ -774,6 +784,7 @@ impl Counts {
         Self {
             absent: AtomicU64::new(0),
             damaged: AtomicU64::new(0),
+            load_failed: AtomicU64::new(0),
             written: AtomicU64::new(0),
             written_bytes: AtomicU64::new(0),
             write_failed: AtomicU64::new(0),
@@ -819,6 +830,22 @@ impl Counts {
 }
 
 static COUNTS: Counts = Counts::new();
+
+/// Durkz-AMD: the driver refused a blob as another driver's or adapter's
+/// ([`driver_mismatch`]): what is on disk is stale for this run ([`on_disk`]).
+static STALE_ON_DISK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `D3D12_ERROR_ADAPTER_NOT_FOUND` and `D3D12_ERROR_DRIVER_VERSION_MISMATCH`.
+fn driver_mismatch(code: windows::core::HRESULT) -> bool {
+    matches!(code.0 as u32, 0x887E_0001 | 0x887E_0002)
+}
+
+/// Whether a failed creation with a cached blob is the blob's fault (the
+/// driver refuses it, or it is malformed): then it is replaced. Out of
+/// memory or a removed, hung or reset device says nothing of the blob.
+fn refusal_of_the_blob(code: windows::core::HRESULT) -> bool {
+    !matches!(code.0 as u32, 0x8007_000E | 0x887A_0005 | 0x887A_0006 | 0x887A_0007 | 0x887A_0020)
+}
 
 /// Blobs the host refused at creation, by result code.
 static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
@@ -898,7 +925,22 @@ pub(super) fn pipeline(
                     taken(name, &blob, source);
                     return Ok(pso);
                 }
+                Err(e) if !refusal_of_the_blob(e.code()) => {
+                    // Durkz-AMD: out of memory, a removed device: the blob is
+                    // not at fault, so its entry is kept (not invalidated,
+                    // not counted as refused). The pipeline is still made
+                    // without it, as before, should the want pass.
+                    COUNTS.load_failed.fetch_add(1, Relaxed);
+                    (format!("its blob not loaded: {e}"), false)
+                }
                 Err(e) => {
+                    if driver_mismatch(e.code()) && !STALE_ON_DISK.swap(true, Relaxed) {
+                        tracing::info!(
+                            error = %e,
+                            "pipeline blobs: the driver refuses the cached blobs as another driver's or adapter's; \
+                             warm-ups make every pipeline again from now on instead of leaving them to their first draw"
+                        );
+                    }
                     // V2.7: a blob of the pack the host refuses; the loose
                     // entry may hold a newer one (a run that compiled it
                     // again and ended before appending it).
@@ -1511,6 +1553,7 @@ fn say(at: &str) {
         made_without = made,
         no_entry = COUNTS.absent.load(Relaxed),
         damaged = COUNTS.damaged.load(Relaxed),
+        load_failed_blob_kept = COUNTS.load_failed.load(Relaxed),
         refused = %refused,
         written = COUNTS.written.load(Relaxed),
         written_mb = format_args!("{:.1}", COUNTS.written_bytes.load(Relaxed) as f64 / 1e6),
@@ -1545,6 +1588,22 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_of_the_blob_replaces_it() {
+        use windows::core::HRESULT;
+        let h = |c: u32| HRESULT(c as i32);
+        // The driver's refusals and a malformed blob: replaced.
+        for c in [0x887E_0001, 0x887E_0002, 0x8007_0057] {
+            assert!(refusal_of_the_blob(h(c)), "{c:#x}");
+        }
+        // Want of memory, a removed or hung device: the blob is kept.
+        for c in [0x8007_000E, 0x887A_0005, 0x887A_0006, 0x887A_0007, 0x887A_0020] {
+            assert!(!refusal_of_the_blob(h(c)), "{c:#x}");
+        }
+        assert!(driver_mismatch(h(0x887E_0002)) && driver_mismatch(h(0x887E_0001)));
+        assert!(!driver_mismatch(h(0x8007_0057)));
+    }
 
     #[test]
     fn should_name_the_driver_change_when_refusals_carry_its_code() {

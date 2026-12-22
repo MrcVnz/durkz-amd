@@ -353,6 +353,19 @@ impl<P> Quarantine<P> {
         }
     }
 
+    /// What [`Quarantine::closed`] asked (make resident at a submission's
+    /// start) failed: it marked the eviction resident before the call, so
+    /// that mark is taken back. Another stale list sent later is then asked
+    /// to be made resident again instead of running against evicted heaps.
+    pub(crate) fn resident_failed(&mut self) {
+        if let Phase::Evicted { resident, .. } = &mut self.phase
+            && *resident
+        {
+            *resident = false;
+            self.counts[2] = self.counts[2].saturating_sub(1);
+        }
+    }
+
     /// The stale lists of an eviction among `tokens`.
     pub(crate) fn stale_among(&self, tokens: &[u64]) -> Vec<u64> {
         match &self.phase {
@@ -526,6 +539,26 @@ mod tests {
         assert!(q.reap(50).is_empty());
         assert_eq!(q.reap(51), vec![1, 2, 3]);
         assert_eq!(q.counts[2], 1);
+    }
+
+    /// Making resident at a submission's start failed: the next stale list
+    /// sent is asked to be made resident again, not let through.
+    #[test]
+    fn should_ask_again_after_making_resident_at_the_start_failed() {
+        let mut q: Quarantine<u32> = Quarantine::default();
+        let lists = [out(5, 20_000), out(6, 20_000), out(9_000, 1)];
+        q.step(&lists, 9_001, true, 10, 10, QUARANTINE_AFTER);
+        q.step(&lists, 9_001, true, 11, 10, QUARANTINE_AFTER);
+        q.evicted(vec![1, 2], 2);
+        assert_eq!(q.closed(5 << 4, true, 50), Act::MakeResident);
+        q.resident_failed();
+        assert_eq!(q.counts[2], 0);
+        assert_eq!(q.sending(&[6 << 4]), Act::MakeResident);
+        assert_eq!(q.closed(6 << 4, true, 51), Act::MakeResident);
+        // Nothing evicted: no effect.
+        let mut idle: Quarantine<u32> = Quarantine::default();
+        idle.resident_failed();
+        assert_eq!(idle.counts[2], 0);
     }
 
     #[test]

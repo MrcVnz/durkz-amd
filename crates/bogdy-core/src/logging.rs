@@ -69,13 +69,50 @@ const DEFAULT: &str = if cfg!(feature = "diagnostics") {
 };
 
 pub fn init() {
+    init_with_fallback(None);
+}
+
+/// [`init`], with `fallback` as the log file when `BOGDY_LOG_FILE` is not
+/// set at all (set and empty still means stderr only). Its folder is made.
+pub fn init_with_fallback(fallback: Option<&Path>) {
     let filter = std::env::var("BOGDY_LOG")
         .or_else(|_| std::env::var("RUST_LOG"))
         .ok()
         .and_then(|v| EnvFilter::try_new(v).ok())
         .unwrap_or_else(|| EnvFilter::new(DEFAULT));
-    let path = std::env::var_os("BOGDY_LOG_FILE");
-    let _ = subscriber(filter, path.as_deref().map(Path::new)).try_init();
+    let path = log_path(std::env::var_os("BOGDY_LOG_FILE"), fallback);
+    let _ = subscriber(filter, path.as_deref()).try_init();
+}
+
+fn log_path(configured: Option<std::ffi::OsString>, fallback: Option<&Path>) -> Option<std::path::PathBuf> {
+    match configured {
+        Some(path) => Some(path.into()),
+        None => {
+            let path = fallback?;
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            Some(path.to_owned())
+        }
+    }
+}
+
+/// `<LOCALAPPDATA>/DurkzAMD/amd-preload-v1/logs/direct-<ms>-<pid>-runtime.log`:
+/// the log of a run started without the start script (which sends stderr
+/// to its own file), so a custom runner that starts the executable
+/// directly still leaves a log in the runner's own folder.
+pub fn direct_run_log(local_app_data: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    let base = local_app_data.filter(|v| !v.is_empty())?;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    Some(
+        std::path::PathBuf::from(base)
+            .join("DurkzAMD")
+            .join("amd-preload-v1")
+            .join("logs")
+            .join(format!("direct-{ms}-{}-runtime.log", std::process::id())),
+    )
 }
 
 fn open_log(path: &Path) -> Result<File, String> {
@@ -139,6 +176,24 @@ mod tests {
         assert!(!log.contains("previous run"));
         assert!(!log.contains("filtered out"));
         assert!(!log.contains('\x1b'));
+    }
+
+    #[test]
+    fn fallback_log_only_when_the_variable_is_absent() {
+        let dir = Scratch::new("log-default");
+        let fallback = dir.0.join("logs").join("direct.log");
+        // Absent: the fallback, with its folder made.
+        assert_eq!(log_path(None, Some(&fallback)).as_deref(), Some(fallback.as_path()));
+        assert!(dir.0.join("logs").is_dir());
+        // Set, even empty: what was set (empty = stderr only).
+        assert_eq!(log_path(Some("".into()), Some(&fallback)).as_deref(), Some(Path::new("")));
+        assert_eq!(log_path(Some("C:/x.log".into()), Some(&fallback)).as_deref(), Some(Path::new("C:/x.log")));
+        assert_eq!(log_path(None, None), None);
+        let direct = direct_run_log(Some("C:/local".into())).unwrap();
+        assert!(direct.starts_with(Path::new("C:/local").join("DurkzAMD").join("amd-preload-v1").join("logs")));
+        assert!(direct.to_string_lossy().ends_with("-runtime.log"));
+        assert_eq!(direct_run_log(Some("".into())), None);
+        assert_eq!(direct_run_log(None), None);
     }
 
     #[test]

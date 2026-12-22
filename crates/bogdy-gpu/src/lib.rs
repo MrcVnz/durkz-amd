@@ -30,6 +30,10 @@ mod made;
 mod hitchcpu;
 // V2.7: the per-frame CSV and the frame line's window means (opt-in, off).
 mod framecsv;
+// Durkz-AMD: the whole run's frame times and lows, in one closing line.
+mod frametimes;
+// Durkz-AMD: the base frame rate held inside the display's range under frame generation.
+mod fgcap;
 /// V2.8: the input script's `mark` (a segment of the frame CSV, `framecsv::mark`).
 pub use framecsv::mark as frame_mark;
 // V2.7: the hold of retired host objects (BOGDY_RETIRE_HOLD, AMD only) and the removal report's rings.

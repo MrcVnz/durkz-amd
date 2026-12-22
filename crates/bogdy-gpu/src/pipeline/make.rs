@@ -1349,8 +1349,131 @@ fn tell_world_waits() {
         compute_ms = %ms(w[4]),
         run_waits = WORLD_WAITS_RUN[0].load(Ordering::Relaxed),
         run_ms = %ms(WORLD_WAITS_RUN[1].load(Ordering::Relaxed)),
+        workers_raised = making::RAISED.swap(0, Ordering::Relaxed),
         "pipelines: in-world waits for pipelines in the last 30 s"
     );
+}
+
+/// Durkz-AMD: which pipeline each worker is making, so that a title thread
+/// that has to wait for one raises the worker making it above the title's
+/// threads ([`raise_for`]). In play the workers run below normal
+/// ([`sync_worker_priority`]); a frame blocked on one of them then waited
+/// behind every busy title thread (in one run 79 waits, 1.8 s in 30 s, up to
+/// 59 ms for a pipeline made again from its blob).
+mod making {
+    use super::Pending;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+    const SLOTS: usize = 64;
+
+    struct Slot {
+        /// The pipeline being made (its address), 0 when none.
+        pending: AtomicUsize,
+        thread: AtomicU32,
+        raised: AtomicBool,
+    }
+
+    static SLOT: [Slot; SLOTS] = [const {
+        Slot { pending: AtomicUsize::new(0), thread: AtomicU32::new(0), raised: AtomicBool::new(false) }
+    }; SLOTS];
+    static TAKEN: AtomicUsize = AtomicUsize::new(0);
+    /// Workers raised since the last line.
+    pub(super) static RAISED: AtomicU64 = AtomicU64::new(0);
+
+    thread_local! {
+        static MINE: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// This thread's slot, taken on its first make (none past [`SLOTS`]).
+    fn mine() -> Option<usize> {
+        MINE.with(|m| {
+            if m.get().is_none() {
+                let i = TAKEN.fetch_add(1, Ordering::Relaxed);
+                if i < SLOTS {
+                    // SAFETY: a plain call.
+                    let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+                    SLOT[i].thread.store(id, Ordering::Relaxed);
+                    m.set(Some(i));
+                }
+            }
+            m.get()
+        })
+    }
+
+    /// The worker begins making `p`.
+    pub(super) fn begin(p: &Pending) -> Option<usize> {
+        let i = mine()?;
+        SLOT[i].pending.store(std::ptr::from_ref(p) as usize, Ordering::SeqCst);
+        Some(i)
+    }
+
+    /// The worker has made what it began.
+    pub(super) fn end(slot: Option<usize>) {
+        if let Some(i) = slot {
+            SLOT[i].pending.store(0, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether a wait raised this worker since it last asked (then it goes
+    /// back to its level).
+    pub(super) fn was_raised() -> bool {
+        MINE.with(Cell::get).is_some_and(|i| SLOT[i].raised.swap(false, Ordering::Relaxed))
+    }
+
+    /// The workers making `p` now, by slot (for [`raise_for`] and the tests).
+    fn makers(p: &Pending) -> impl Iterator<Item = usize> {
+        let at = std::ptr::from_ref(p) as usize;
+        let n = TAKEN.load(Ordering::Relaxed).min(SLOTS);
+        (0..n).filter(move |&i| SLOT[i].pending.load(Ordering::SeqCst) == at)
+    }
+
+    /// A title thread waits for `p`: the worker making it, if any, runs above
+    /// normal until it asks for its next one.
+    pub(super) fn raise_for(p: &Pending) {
+        for i in makers(p) {
+            let slot = &SLOT[i];
+            if slot.raised.swap(true, Ordering::Relaxed) {
+                continue;
+            }
+            #[cfg(windows)]
+            // SAFETY: a thread of this process by id; the handle is closed here.
+            unsafe {
+                use windows_sys::Win32::Foundation::CloseHandle;
+                use windows_sys::Win32::System::Threading::{
+                    OpenThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_SET_LIMITED_INFORMATION,
+                };
+                let h = OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, slot.thread.load(Ordering::Relaxed));
+                if !h.is_null() {
+                    if SetThreadPriority(h, THREAD_PRIORITY_ABOVE_NORMAL) != 0 {
+                        RAISED.fetch_add(1, Ordering::Relaxed);
+                    }
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A wait finds the worker making its pipeline, raises it once, and
+        /// the worker sees it on its next ask; a made one is found no more.
+        #[test]
+        fn a_wait_raises_the_worker_making_its_pipeline() {
+            let p = Pending::new(Vec::new(), None);
+            let slot = begin(&p);
+            assert!(slot.is_some());
+            assert_eq!(makers(&p).count(), 1);
+            raise_for(&p);
+            raise_for(&p);
+            assert!(was_raised());
+            assert!(!was_raised(), "once per raise");
+            end(slot);
+            assert_eq!(makers(&p).count(), 0);
+        }
+    }
 }
 
 /// Waits for `p` until it is made: on this thread if no worker has taken
@@ -1395,6 +1518,9 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     } else if p.made.get().is_none() {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
         let _waiter = DoneWaiter::enter();
+        // Durkz-AMD: a worker below the title's threads in play would keep
+        // this draw waiting while they run; raised while it makes this one.
+        making::raise_for(p);
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
@@ -4258,6 +4384,11 @@ fn workers() -> bool {
                             return;
                         }
                         let bulk = bulk_building();
+                        if making::was_raised() {
+                            // A draw's wait raised it ([`making::raise_for`]):
+                            // back to the level of the phase.
+                            current_bulk = None;
+                        }
                         sync_worker_priority(bulk, &mut current_bulk);
                         if !bulk {
                             sync_driver_compiler_priority(false);
@@ -4293,7 +4424,9 @@ fn workers() -> bool {
 fn worker_makes(p: &Pending, asked: Instant, make: impl FnOnce(&Pending)) {
     let began = Instant::now();
     BUSY.fetch_add(1, Ordering::Relaxed);
+    let slot = making::begin(p);
     p.make_with(make);
+    making::end(slot);
     BUSY.fetch_sub(1, Ordering::Relaxed);
     let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
     WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);

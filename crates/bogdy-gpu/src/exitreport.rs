@@ -53,6 +53,8 @@ pub fn line() {
         if let Some(census) = crate::hostmem::census_text() {
             tracing::info!("{census}");
         }
+        // Durkz-AMD: frame times of the whole run, rendered and presented.
+        crate::frametimes::end_line();
     });
     // V3.0 B/C (audit B/C 7): the memory core's trim callback unregistered, once; nothing if never registered.
     crate::core3::osmem::unregister_trim();

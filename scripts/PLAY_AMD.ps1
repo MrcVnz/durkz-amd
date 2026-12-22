@@ -131,8 +131,11 @@ $GameDirectory = Resolve-DurkzGameDirectory $GameDirectory
 if ([string]::IsNullOrWhiteSpace($GameDirectory)) { $GameDirectory = Read-Host 'Folder containing your authorized local game installation' }
 $title = Join-Path (Get-Item -LiteralPath $GameDirectory -ErrorAction Stop).FullName 'game_scarlett_master.exe'
 if (!(Test-Path -LiteralPath $title -PathType Leaf)) { throw "game_scarlett_master.exe is not in $GameDirectory" }
+# A durkz-amd.exe started by a launcher without this script starts it and waits (DURKZ_PARENT_PID): not a second game.
+$parentPid = 0
+if (-not [int]::TryParse("$env:DURKZ_PARENT_PID", [ref]$parentPid)) { $parentPid = 0 }
 foreach ($running in 'durkz-amd','victory-amd','game_scarlett_master') {
-    if (Get-Process $running -ErrorAction SilentlyContinue) { throw 'The game is already running.' }
+    if (Get-Process $running -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $parentPid }) { throw 'The game is already running.' }
 }
 
 $home_ = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DurkzAMD'
@@ -356,6 +359,8 @@ if ($vendor -eq 'AMD') { Show-BogdyOtherCardMemory }
 Write-Host "BY BOGDY 6 PC EDITION (V3.1.0): Xbox Series $(if ($Console -eq 'series-x') { 'X' } else { 'S' })"
 Write-Host 'The first start makes every pipeline before the game takes input: wait for the count at the top to finish.'
 Write-Host "Log: $log"
+# The engine started here does not start this script again (apps\bogdy\src\viascript.rs).
+$env:DURKZ_VIA_SCRIPT = '1'
 $process = Start-Process -FilePath $Executable -ArgumentList $arguments -WorkingDirectory $root -NoNewWindow -PassThru `
     -RedirectStandardOutput ($log + '.stdout.log') -RedirectStandardError $log
 $null = $process.Handle

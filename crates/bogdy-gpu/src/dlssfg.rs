@@ -1801,6 +1801,10 @@ pub(crate) fn present(
     // SAFETY: a plain query of a live swap chain.
     let hwnd = if own_fsr_on_amd { unsafe { p.swap_chain.GetHwnd() }.map_or(0, |h| h.0 as isize) } else { 0 };
     let adapt = if own_fsr_on_amd { crate::fgadapt::config(hwnd) } else { None };
+    // Durkz-AMD: the display's refresh for the base cap (`crate::fgcap`).
+    if own_fsr_on_amd {
+        crate::fgcap::note_window(hwnd);
+    }
     // V2.8, under AMD's swap chain: whether the driver's frame pacing can run (log, `crate::fgpacing`).
     if amd_path && own_fsr_on_amd {
         let base = 1.0 / p.interval.as_secs_f64().max(1e-3);
@@ -1920,6 +1924,8 @@ pub(crate) fn present(
     // presents that still draw the last ones have been made.
     // (V2.7, measuring only: the wait timed apart, `HITCH_FG_WAIT`.)
     let waited = (amd_path && crate::framecsv::measuring()).then(Instant::now);
+    // Durkz-AMD: always timed for the run's closing line (`crate::frametimes`).
+    let wait_began = amd_path.then(Instant::now);
     // (V2.7, `BOGDY_FSR_FG_PROXY_HUDLESS`: and the presents whose generation
     // reads our copy of the colour without the interface, before it is written.)
     let finished = if amd_path {
@@ -1931,6 +1937,9 @@ pub(crate) fn present(
     };
     if let Some(waited) = waited {
         crate::host::note_hitch_us(crate::host::HITCH_FG_WAIT, waited.elapsed().as_micros() as u64);
+    }
+    if let Some(began) = wait_began {
+        crate::frametimes::waited_for_presents(began.elapsed().as_micros() as u64);
     }
     if let Err(result) = finished {
         give_up(generator, format_args!("AMD's swap chain's presents could not be waited for (FidelityFX {result})"));
@@ -2472,6 +2481,7 @@ pub(crate) fn amd_shown(generated: bool) {
     // generated pictures internally, without another host Present.
     if generated {
         crate::overlay::perf::presented_more(1);
+        crate::frametimes::generated_inside();
     }
     static METER: Mutex<Option<ShownMeter>> = Mutex::new(None);
     let mut meter = held(&METER);

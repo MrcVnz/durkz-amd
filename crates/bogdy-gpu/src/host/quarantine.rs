@@ -146,6 +146,8 @@ pub(super) fn closed(token: u64, sent: bool) {
             ),
             Err(e) => {
                 UNRESIDENT_RUNS.fetch_add(1, Ordering::Relaxed);
+                // Not resident after all: a later stale list must ask again.
+                q.resident_failed();
                 tracing::error!(
                     error = %e,
                     heaps = refs.len(),

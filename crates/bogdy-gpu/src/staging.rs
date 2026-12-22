@@ -48,7 +48,8 @@ fn idle_ms_for(configured: Option<u64>, available_phys: Option<u64>) -> u64 {
     // Upload arenas are a cache. Keep them around while the host has room
     // to reuse them, and shorten that lifetime before the game competes
     // with Windows for memory. The input is the lower of physical RAM and
-    // commit headroom. The configured timeout remains an upper bound.
+    // commit headroom. A configured timeout is kept as given, except under
+    // pressure (under 5 GiB), where the shorter adaptive one wins.
     let adaptive = match available_phys {
         Some(bytes) if bytes < 3 * GIB => 1_000,
         Some(bytes) if bytes < 5 * GIB => 5_000,
@@ -56,7 +57,12 @@ fn idle_ms_for(configured: Option<u64>, available_phys: Option<u64>) -> u64 {
         Some(_) => 60_000,
         None => IDLE_MS,
     };
-    configured.map_or(adaptive, |ms| ms.min(adaptive))
+    let pressure = available_phys.is_some_and(|bytes| bytes < 5 * GIB);
+    match configured {
+        Some(ms) if pressure => ms.min(adaptive),
+        Some(ms) => ms,
+        None => adaptive,
+    }
 }
 
 pub(crate) fn idle_ms(available: Option<u64>) -> u64 {
@@ -283,8 +289,11 @@ pub(crate) struct Want {
 }
 
 impl Want {
+    /// A writer queue's arena is [`ARENA_PIECE_MOST`] bytes: making
+    /// [`ARENA`] for it would leave three quarters of each mapping unused,
+    /// since its cuts stop at `arena_bytes`.
     fn bytes(&self) -> u64 {
-        if self.own { self.len } else { ARENA }
+        if self.own { self.len } else { self.arena_bytes }
     }
 
     /// A close must capture the bytes now, before the caller reuses them.
@@ -381,6 +390,12 @@ mod tests {
         assert_eq!(idle_ms_for(None, Some(6 * GIB)), 15_000);
         assert_eq!(idle_ms_for(None, Some(9 * GIB)), 60_000);
         assert_eq!(idle_ms_for(Some(5_000), Some(9 * GIB)), 5_000);
+        // An explicit long timeout is kept while there is room...
+        assert_eq!(idle_ms_for(Some(120_000), Some(6 * GIB)), 120_000);
+        assert_eq!(idle_ms_for(Some(120_000), None), 120_000);
+        // ...and shortened under pressure.
+        assert_eq!(idle_ms_for(Some(120_000), Some(4 * GIB)), 5_000);
+        assert_eq!(idle_ms_for(Some(120_000), Some(2 * GIB)), 1_000);
         assert_eq!(idle_ms_for(None, None), IDLE_MS);
     }
 
@@ -389,6 +404,16 @@ mod tests {
         let writer = Staging::new("writer", |_, _| {}).for_writer();
         assert_eq!(writer.arena_bytes, ARENA_PIECE_MOST);
         assert_eq!(32 * writer.arena_bytes, 8 * ARENA);
+        // The arena a writer asks for is its own size, not a full ARENA.
+        let Err(want) = Staging::new("writer", |_, _| {}).for_writer().cut(64) else {
+            panic!("empty staging needs backing");
+        };
+        assert!(!want.own);
+        assert_eq!(want.bytes(), ARENA_PIECE_MOST);
+        let Err(want) = Staging::new("plain", |_, _| {}).cut(64) else {
+            panic!("empty staging needs backing");
+        };
+        assert_eq!(want.bytes(), ARENA);
     }
 
     #[test]
