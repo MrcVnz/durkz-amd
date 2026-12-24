@@ -8,7 +8,8 @@
 //!
 //! The script marks the engine it starts (`DURKZ_VIA_SCRIPT`), so this is
 //! done once. `DURKZ_DIRECT=1` runs as asked, without the script. Where the
-//! script or PowerShell 7 is not there, the run goes on as asked.
+//! script is not there, the run goes on as asked; where PowerShell 7 is not,
+//! `scripts\START_DEPS_PS51.ps1` fetches its verified portable copy first.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -78,6 +79,50 @@ fn pwsh(path: Option<OsString>, program_files: Option<OsString>) -> Option<PathB
         .find(|p| p.is_file())
 }
 
+/// The portable PowerShell 7 that `START_DEPS_PS51.ps1` keeps (it checks the
+/// archive and `pwsh.exe` by SHA-256 before moving the folder into place).
+fn portable_pwsh(local: Option<OsString>) -> Option<PathBuf> {
+    let kept = Path::new(&local?).join("DurkzAMD").join("launcher");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(kept)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("PowerShell-7") && !name.ends_with(".tmp")
+        })
+        .map(|e| e.path().join("pwsh.exe"))
+        .filter(|p| p.is_file())
+        .collect();
+    found.sort();
+    found.pop()
+}
+
+fn find_pwsh() -> Option<PathBuf> {
+    pwsh(std::env::var_os("PATH"), std::env::var_os("ProgramFiles"))
+        .or_else(|| portable_pwsh(std::env::var_os("LOCALAPPDATA")))
+}
+
+/// Runs the Windows PowerShell 5.1 script that fetches PowerShell 7 once.
+fn fetch_pwsh(root: &Path) -> Option<PathBuf> {
+    let script = root.join("scripts").join("START_DEPS_PS51.ps1");
+    let ps51 = Path::new(&std::env::var_os("SystemRoot")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    if !script.is_file() || !ps51.is_file() {
+        return None;
+    }
+    // Its exit code also covers the Visual C++ runtime, which PLAY_AMD.ps1
+    // checks and explains: only whether PowerShell 7 is there now matters.
+    std::process::Command::new(ps51)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .arg("-Root")
+        .arg(root)
+        .status()
+        .ok()?;
+    find_pwsh()
+}
+
 /// Starts the game through the script beside `exe` and waits for it: the
 /// exit code to end with, or `None` (said on stderr) where it cannot.
 pub(crate) fn run(exe: &Path, start: &Start) -> Option<i32> {
@@ -87,7 +132,7 @@ pub(crate) fn run(exe: &Path, start: &Start) -> Option<i32> {
         return None;
     }
     let game_dir = start.game.parent().filter(|d| !d.as_os_str().is_empty())?;
-    let Some(pwsh) = pwsh(std::env::var_os("PATH"), std::env::var_os("ProgramFiles")) else {
+    let Some(pwsh) = find_pwsh().or_else(|| fetch_pwsh(root)) else {
         eprintln!("durkz-amd: PowerShell 7 (pwsh.exe) not found: started without scripts\\PLAY_AMD.ps1 (no AMD start settings)");
         return None;
     };
@@ -207,5 +252,23 @@ mod tests {
     fn pwsh_is_found_on_the_path_or_not_at_all() {
         assert_eq!(pwsh(None, None), None);
         assert_eq!(pwsh(Some(OsString::from(r"Z:\nowhere")), Some(OsString::from(r"Z:\nowhere"))), None);
+    }
+
+    #[test]
+    fn the_portable_pwsh_is_taken_only_once_it_is_in_place() {
+        let local = std::env::temp_dir().join(format!("durkz-pwsh-{}", std::process::id()));
+        let kept = local.join("DurkzAMD").join("launcher");
+        let put = |folder: &str| {
+            std::fs::create_dir_all(kept.join(folder)).unwrap();
+            std::fs::write(kept.join(folder).join("pwsh.exe"), b"x").unwrap();
+        };
+        let asked = || portable_pwsh(Some(local.clone().into_os_string()));
+        assert_eq!(portable_pwsh(None), None);
+        assert_eq!(asked(), None, "no folder yet");
+        put("PowerShell-7.7.1-win-x64.42.tmp");
+        assert_eq!(asked(), None, "a download under way");
+        put("PowerShell-7.7.1-win-x64");
+        assert_eq!(asked(), Some(kept.join("PowerShell-7.7.1-win-x64").join("pwsh.exe")));
+        std::fs::remove_dir_all(local).unwrap();
     }
 }

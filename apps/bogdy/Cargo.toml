@@ -7,8 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The start scripts look for the program under this name, so a plain `cargo build`
+# (a launcher that builds from the repository link) makes it too.
 [[bin]]
-name = "bogdy"
+name = "durkz-amd"
 path = "src/main.rs"
 
 [dependencies]

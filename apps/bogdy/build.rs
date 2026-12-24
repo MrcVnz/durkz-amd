@@ -124,7 +124,49 @@ fn main() {
         }
     }
     replacements();
+    start_scripts();
     build_id();
+}
+
+/// The folder the program is built into, from `OUT_DIR`: Cargo's
+/// `<profile>/build/bogdy-<hash>/out`, or `<profile>/build/bogdy/<hash>/out`
+/// since 1.100.
+fn profile_folder(out: &Path) -> Option<&Path> {
+    out.ancestors().skip(2).take(2).find(|p| p.ends_with("build")).and_then(Path::parent)
+}
+
+/// What a start needs from `scripts/` (the package's own list, `PACKAGE_AMD.ps1`).
+const START_SCRIPTS: [&str; 10] = [
+    "PLAY_AMD.ps1",
+    "PREPARE_AMD.ps1",
+    "ENV_AMD.ps1",
+    "CHECK_DEPS_AMD.ps1",
+    "START_CHECKS_AMD.ps1",
+    "START_DEPS_PS51.ps1",
+    "START_PACKAGE.cmd",
+    "engine-switches.txt",
+    "default-settings.ini",
+    "settings.schema.json",
+];
+
+/// Puts the start scripts beside the program, so one that a launcher built
+/// with a plain `cargo build` starts like the packaged one: `viascript.rs`
+/// finds them there, and they fetch the runtime libraries it lacks.
+fn start_scripts() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("scripts");
+    let files = START_SCRIPTS.map(|name| sources.join(name));
+    for file in &files {
+        println!("cargo:rerun-if-changed={}", file.display());
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let Some(bin) = profile_folder(&out) else {
+        println!("cargo:warning=Cannot locate the profile folder from {}", out.display());
+        return;
+    };
+    let dir = bin.join("scripts");
+    if !shader_output::stage(&dir, &files).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        println!("cargo:warning=Leaving the scripts folder intact: {}", dir.display());
+    }
 }
 
 /// Embeds `BOGDY_BUILD_ID` (set by a release build to the commit and a
@@ -214,9 +256,7 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str, defines
 /// shader folder that way. Stage the same files beside other Cargo builds.
 fn stage_replacements(out: &Path, built: &[PathBuf], variants: &[(&str, Vec<PathBuf>)]) {
     let cargo_out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    // <profile>/build/bogdy-<hash>/out
-    let Some(bin) = cargo_out.ancestors().nth(2)
-        .filter(|p| p.ends_with("build")).and_then(Path::parent) else {
+    let Some(bin) = profile_folder(&cargo_out) else {
         println!("cargo:warning=Cannot locate the profile folder from {}", cargo_out.display());
         return;
     };

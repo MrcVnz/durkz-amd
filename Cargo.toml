@@ -78,6 +78,9 @@ opt-level = 2
 debug = "line-tables-only"
 # Whole-program Fat LTO across crates (`bogdy-hle` <-> `bogdy-gpu` hot path).
 lto = "fat"
+# As the published build (`amd`): a launcher that builds from the repository
+# link uses this profile.
+codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p bogdy --features diagnostics`),

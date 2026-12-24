@@ -115,12 +115,12 @@ try {
 }
 $targetTriple = $env:CARGO_BUILD_TARGET
 $builtRoot = if ([string]::IsNullOrWhiteSpace($targetTriple)) { $targetDir } else { Join-Path $targetDir $targetTriple }
-$built = Join-Path $builtRoot 'amd\bogdy.exe'
+$built = Join-Path $builtRoot 'amd\durkz-amd.exe'
 $exe = Join-Path $out 'durkz-amd.exe'
 Copy-Item -LiteralPath $built -Destination $exe
 # The debug symbols of this exact exe (the link names it DurkzAMD.pdb): PROFILE_REPORT.ps1 resolves a BOGDY_PROFILE
 # run's addresses to Rust function names with them. Not part of the package (PACKAGE_AMD.ps1 copies named files).
-$pdb = [IO.Path]::ChangeExtension($built, '.pdb')
+$pdb = Join-Path (Split-Path -Parent $built) 'durkz_amd.pdb'
 if (Test-Path -LiteralPath $pdb) { Copy-Item -LiteralPath $pdb -Destination (Join-Path $out 'DurkzAMD.pdb') } else { Write-Warning "No ${pdb}: a profile run of this build cannot name its functions." }
 # build.rs compiles the replacement shaders into <repo>\target\shader-replace whatever the target folder.
 Copy-Item -Recurse -LiteralPath (Join-Path $root 'target\shader-replace') -Destination (Join-Path $out 'shader-replace')

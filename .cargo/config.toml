@@ -1,3 +1,8 @@
+# A plain `cargo build` (a launcher that builds from the repository link) for the
+# processors the runner needs. scripts/BUILD_AMD.ps1 gives its own flags instead.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
 [env]
 # Tracy's client (`bogdy-tracy`, feature `tracy`) without call stacks: the
 # layer asks for none, and on Windows their set-up loads every module's
