@@ -116,7 +116,10 @@ pub(crate) fn times() -> bool {
 #[cold]
 #[inline(never)]
 fn times_init(on: &OnceLock<bool>) -> bool {
-    *on.get_or_init(|| std::env::var("BOGDY_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+    *on.get_or_init(|| {
+        std::env::var("BOGDY_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0")
+            || crate::prof::beside("cardtimes.on")
+    })
 }
 
 /// Whether lists take timestamps at all in this run.

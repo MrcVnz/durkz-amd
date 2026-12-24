@@ -247,14 +247,20 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
 /// earlier parts (cut at its value writes and waits), then its current
 /// one. For a submission that runs them at once, which takes only lists
 /// without waits.
-pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
+pub(crate) fn host_lists_of<'a>(this: This) -> impl Iterator<Item = &'a crate::host::HostList> {
+    // SAFETY: the submitter passes a closed title list or null.
+    let list = unsafe { this.cast::<List>().as_ref() };
+    list.into_iter().flat_map(|l| l.earlier.iter().map(|p| &p.host).chain(l.host.as_ref()))
+}
+
+/// Count the same closed segments as host_lists_of without allocating.
+pub(crate) fn host_list_count(this: This) -> usize {
     if this.is_null() {
-        return Vec::new();
+        return 0;
     }
-    // SAFETY: the title passes one of our lists, closed: nothing records
-    // into it.
+    // SAFETY: the submitter passes a closed title list.
     let list = unsafe { &*this.cast::<List>() };
-    list.earlier.iter().map(|p| &p.host).chain(list.host.as_ref()).collect()
+    list.earlier.len() + usize::from(list.host.is_some())
 }
 
 /// Whether submission of this title list orders the whole batch behind
@@ -775,17 +781,19 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
 /// then, holding nothing (it is not run): what its first submission ran is
 /// not run again, but its pipeline syncs are ([`crate::host::Host`]'s
 /// submission).
-fn taking(list: &List, host: &crate::host::HostList) {
+fn taking(list: &List, host: &crate::host::HostList) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let again = list.taken.swap(true, Relaxed);
     if !again {
         list.worked.store(!host.untouched(), Relaxed);
     }
+    let syncs = list.syncs.load(Relaxed) > 0;
     host.mark(crate::host::Repeat {
-        syncs: list.syncs.load(Relaxed) > 0,
+        syncs,
         again,
         worked: again && list.worked.load(Relaxed),
     });
+    syncs
 }
 
 /// Takes the host sides of submitted lists without waits for memory values
@@ -795,18 +803,31 @@ fn taking(list: &List, host: &crate::host::HostList) {
 /// writes ([`end_at_write`]) gives its parts in order, its upload memory and
 /// draw state going with the last.
 pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
-    let mut taken: Vec<Detached> = Vec::new();
+    detach_with_shape(lists, None)
+}
+
+/// For submit ahead, append each unique list's exclusive end and setup sync.
+/// Missing or repeated lists leave fewer entries than inputs, vetoing a split.
+pub(crate) fn detach_with_shape(
+    lists: &[This],
+    mut shape: Option<&mut Vec<(usize, bool)>>,
+) -> (Vec<Detached>, Vec<usize>) {
+    let mut taken: Vec<Detached> = Vec::with_capacity(lists.len());
     // The lists taken, with the places of their host lists in `taken`.
     let mut seen = crate::host::FastMap::<This, std::ops::Range<usize>>::default();
-    let mut order = Vec::new();
+    seen.reserve(lists.len());
+    let mut order = Vec::with_capacity(lists.len());
     for &this in lists {
         if this.is_null() {
             continue;
         }
-        if let Some(places) = seen.get(&this) {
-            order.extend(places.clone());
-            continue;
-        }
+        let entry = match seen.entry(this) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                order.extend(entry.get().clone());
+                continue;
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => entry,
+        };
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
@@ -820,7 +841,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
         let Some(host) = list.host.replace(fresh) else {
             continue;
         };
-        taking(list, list.earlier.first().map_or(&host, |part| &part.host));
+        let syncs = taking(list, list.earlier.first().map_or(&host, |part| &part.host));
         let earlier = std::mem::take(&mut list.earlier);
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
         let spare = spare_state();
@@ -838,9 +859,12 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             _uploads: uploads,
             _state: Some(state),
         });
+        if let Some(entries) = &mut shape {
+            entries.push((taken.len(), syncs));
+        }
         let places = start..taken.len();
         order.extend(places.clone());
-        seen.insert(this, places);
+        entry.insert(places);
     }
     (taken, order)
 }

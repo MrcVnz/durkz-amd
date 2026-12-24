@@ -153,8 +153,9 @@ function Get-BogdyVramPlan {
     $preload = [ordered]@{}
     $small = $VramBytes -gt 0 -and $VramBytes -le (8GB + 512MB)
     $keptMips = $null
-    if (-not $small) { $keptMips = $(if ($VramBytes -ge 15GB) { '2048' } else { '1024' }) }
-    if (-not $small -and $RamGb -ge 16) { $preload['BOGDY_KEEP_DRAWN_PIPELINES'] = '1'; $preload['BOGDY_PRELOAD_NO_DEPTH'] = 'all' }
+    if (-not $small) { $keptMips = $(if ($VramBytes -ge 15GB) { '2560' } else { '1024' }) }
+    if (-not $small -and $RamGb -ge 16) { $preload['BOGDY_KEEP_DRAWN_PIPELINES'] = '1'; $preload['BOGDY_PRELOAD_NO_DEPTH'] = $(if ($RamGb -ge 24) { 'all' } else { 'drawn' }) }
+    # (Under 24 GB of RAM only what earlier runs drew: 'all' keeps those never seen too until 4 GB of RAM are left, before the world loads.)
     # With QuadLean: quad variants only where the card has room for them, 20 GiB or more, or unknown (V2.4's values).
     $roomForQuad = -not $QuadLean -or $VramBytes -le 0 -or $VramBytes -ge 20GB
     if (-not $small -and $RamGb -ge 32 -and $roomForQuad) { $preload['BOGDY_KEEP_QUAD'] = 'all' }
@@ -754,6 +755,17 @@ function Set-BogdyEngineEnvironment {
         'BOGDY_CARD_HEAP_AHEAD' = '1'
         'BOGDY_ASYNC_SAVES' = '1'
         'BOGDY_RETIRE_HOLD' = '1'
+        # Durkz-AMD: RT shaders read a committed hit only behind the hit test. Without it an RDNA 4 card can hang
+        # (RX 9070, 22 and 23-12-2026: DRED stopped in b58eb3ca6ee46427 and 3592426e3e9142d8). Part of the cache identity.
+        'BOGDY_RT_HIT_GUARD' = '1'
+        # Durkz-AMD: the hit guard alone did not end the hangs (23-12-2026, stopped in 6d7fe7745ab9c6d8, no page fault).
+        # In both runs of that day a ray tracing structure chunk was mapped to NULL within 3 ms of the submission that hung.
+        # Keep live structures' chunks mapped, and rebuild the top level instead of refitting it. Runtime only.
+        'BOGDY_RT_DEFER_UNMAP' = '1'
+        'BOGDY_RT_FULL_TLAS' = '1'
+        # Durkz-AMD: lighting (the longest recording job) is taken first, once a frame. Same picture; +14 % in the city
+        # upstream on a 5900X + RX 6900 XT, not measured here yet. Runtime only.
+        'BOGDY_LIGHTING_FIRST' = '1'
     }
     # V2.7 (user-tested 18-12-2026 run M): frame generation through AMD's swap chain (the driver's pacing) with the colour
     # without the interface handed to it, so HUD and text are not doubled. Only on an RX 9000 (RDNA 4, FSR 4's frame
@@ -763,7 +775,17 @@ function Set-BogdyEngineEnvironment {
     $amdNames = try {
         @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { "$($_.PNPDeviceID)" -match 'VEN_1002' } | ForEach-Object { "$($_.Name)" }) -join ' '
     } catch { '' }
-    if ($amdNames -match 'RX\s*9\d{3}|PRO\s+R9\d{3}') {
+    # Durkz-AMD: the engine's own frames (3x/4x: FSR's in the middle and ours between, frame_generator = bogdy) are shown by
+    # the layer's own pacer; AMD's swap chain would leave them out. From 20 fps (a second's mean) on: the heavy city runs at 26 to 31.
+    $ownFrames = (@($env:BOGDY_FRAME_GENERATOR_START, $env:BOGDY_FRAME_GENERATOR, (Get-BogdySavedSetting -Data $Data -Key 'frame_generator')) |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1) -eq 'bogdy'
+    if ($ownFrames) {
+        $amd['BOGDY_FG_OWN_MULTI_MIN_FPS'] = '20'
+        # Diagnostics: the memory account every 10 s.
+        $amd['BOGDY_MEM_LOG'] = '1'
+        Write-Host 'Frame generation: the engine''s own frames beside FSR''s (up to 4x), from 20 fps on.'
+    }
+    elseif ($amdNames -match 'RX\s*9\d{3}|PRO\s+R9\d{3}') {
         $amd['BOGDY_FSR_FG_PROXY'] = '1'
         $amd['BOGDY_FSR_HUDLESS'] = '1'
         $amd['BOGDY_FSR_FG_PROXY_HUDLESS'] = '1'

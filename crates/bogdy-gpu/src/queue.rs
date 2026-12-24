@@ -330,7 +330,7 @@ fn submit_cut(this: This, lists: &[This]) {
 pub(crate) struct Ahead {
     queue: usize,
     to: usize,
-    head: Vec<(Vec<crate::list::Detached>, Vec<usize>)>,
+    head: Option<crate::host::sendprep::AheadBatch>,
     tail: crate::list::Parts,
     lists: usize,
 }
@@ -342,7 +342,7 @@ unsafe impl Send for Ahead {}
 impl Ahead {
     fn take(this: This, lists: &[This]) -> Ahead {
         let cut = lists.iter().position(|&l| crate::list::cut_list(l)).unwrap_or(lists.len());
-        let head = if cut > 0 { vec![crate::list::detach(&lists[..cut])] } else { Vec::new() };
+        let head = (cut > 0).then(|| crate::host::sendprep::detach_ahead(&lists[..cut]));
         let tail = if cut < lists.len() { crate::list::detach_parts(&lists[cut..]) } else { Vec::new() };
         Ahead {
             queue: this as usize,
@@ -363,18 +363,23 @@ impl Ahead {
             return;
         };
         let (now, behind) = if lock(&queue(this).held).is_empty() {
-            (self.head, Vec::new())
+            (self.head, None)
         } else {
-            (Vec::new(), self.head)
+            (None, self.head)
         };
-        for (taken, order) in now {
-            host.execute_late(taken, order, self.to, [0; 2]);
+        if let Some(batch) = now {
+            // Durkz-AMD: split and sent group by group, as without submit ahead.
+            if let Err((taken, order)) =
+                crate::host::sendprep::execute_detached(host, batch, self.to)
+            {
+                host.execute_late(taken, order, self.to, [0; 2]);
+            }
         }
         let mut pushed = false;
         {
             let mut held = lock(&queue(this).held);
-            for (taken, order) in behind {
-                held.push_back(Held::Run(taken, order, [0; 2]));
+            if let Some(batch) = behind {
+                held.push_back(Held::Run(batch.taken, batch.order, [0; 2]));
                 pushed = true;
             }
             for (waits, taken, order) in self.tail {
@@ -1123,9 +1128,80 @@ extern "system" fn present(
     _parameters: *const u8,
 ) -> HRESULT {
     bogdy_tracy::title_thread_name("title: presents");
-    let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    let picture = Picture::of(planes, plane_parameters);
+    // Durkz-AMD: sent ahead (`crate::submitahead::present_ahead`), in the
+    // line behind the frame's submissions, while no frame generation runs
+    // (its presents pace the title's thread).
+    if crate::submitahead::present_ahead()
+        && crate::dlssfg::generated_each() == 0
+        && !crate::xefg::presents_or_starting()
+        && !crate::dlssfg::generation_requested()
+    {
+        crate::submitahead::push_present(move || present_now(picture));
+        return S_OK;
+    }
     crate::submitahead::drain(crate::submitahead::Drain::Present);
+    present_now(picture);
+    S_OK
+}
+
+/// What a present shows, taken on the title's thread at its call: the base
+/// plane's resource and host copy, and the planes laid over it.
+struct Picture {
+    resource: usize,
+    shown: Option<(std::sync::Arc<crate::resource::HostTexture>, Vec<std::sync::Arc<crate::resource::HostTexture>>)>,
+}
+
+// SAFETY: host textures are shared by `Arc` across the layer's threads (the
+// list translators and submit ahead use them alike); `resource` is only an
+// address, for diagnostics.
+unsafe impl Send for Picture {}
+
+impl Picture {
+    fn of(planes: u32, plane_parameters: *const Plane) -> Picture {
+        let mut picture = Picture { resource: 0, shown: None };
+        if planes == 0 || plane_parameters.is_null() {
+            return picture;
+        }
+        // SAFETY: the title passes `planes` plane descriptions.
+        let all = unsafe { std::slice::from_raw_parts(plane_parameters, planes as usize) };
+        // Under HDR10 with two planes (Series S), `frame_end` passes the sRGB HUD
+        // plane first and the HDR10 scene plane (DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 = 12)
+        // second. The HDR10 scene is the base and the HUD blends over it.
+        const HDR10_COLOUR_SPACE: u32 = 12;
+        let base = all
+            .iter()
+            .position(|p| p.colour_space == HDR10_COLOUR_SPACE && p.count > 0 && !p.resources.is_null())
+            .unwrap_or(0);
+        if let Some(plane) = all.get(base)
+            && plane.count > 0
+            && !plane.resources.is_null()
+            // SAFETY: the plane lists `count` resources.
+            && let resource = unsafe { *plane.resources }
+            && let Some((texture, _)) = crate::resource::host_side(resource)
+        {
+            // The remaining planes, laid over the base plane in order.
+            let over: Vec<_> = all
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != base)
+                // SAFETY: each plane lists `count` resources.
+                .filter_map(|(_, plane)| unsafe {
+                    (plane.count > 0 && !plane.resources.is_null())
+                        .then(|| crate::resource::host_copy(*plane.resources))
+                        .flatten()
+                })
+                .collect();
+            picture = Picture { resource: resource as usize, shown: Some((texture, over)) };
+        }
+        picture
+    }
+}
+
+/// The present, on the title's thread or sent ahead.
+fn present_now(picture: Picture) {
+    let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     #[cfg(feature = "diagnostics")]
     crate::copystat::present_begins();
     #[cfg(feature = "diagnostics")]
@@ -1185,49 +1261,24 @@ extern "system" fn present(
     if crate::capture::listed(frame) {
         crate::capture::dump_targets(frame);
     }
-    if planes > 0 && !plane_parameters.is_null() {
-        // SAFETY: the title passes `planes` plane descriptions.
-        let all = unsafe { std::slice::from_raw_parts(plane_parameters, planes as usize) };
-        // Under HDR10 with two planes (Series S), `frame_end` passes the sRGB HUD
-        // plane first and the HDR10 scene plane (DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 = 12)
-        // second. The HDR10 scene is the base and the HUD blends over it.
-        const HDR10_COLOUR_SPACE: u32 = 12;
-        let base = all
-            .iter()
-            .position(|p| p.colour_space == HDR10_COLOUR_SPACE && p.count > 0 && !p.resources.is_null())
-            .unwrap_or(0);
-        if let Some(plane) = all.get(base)
-            && plane.count > 0
-            && !plane.resources.is_null()
-            // SAFETY: the plane lists `count` resources.
-            && let resource = unsafe { *plane.resources }
-            && let Some((texture, _)) = crate::resource::host_side(resource)
-            && let Some(host) = crate::host::host()
-        {
-            #[cfg(feature = "diagnostics")]
-            if crate::capture::listed(frame) {
-                tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
-            }
-            // The remaining planes, laid over the base plane in order.
-            let over: Vec<_> = all
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != base)
-                // SAFETY: each plane lists `count` resources.
-                .filter_map(|(_, plane)| unsafe {
-                    (plane.count > 0 && !plane.resources.is_null())
-                        .then(|| crate::resource::host_copy(*plane.resources))
-                        .flatten()
-                })
-                .collect();
-            crate::antilag::frame_rendered();
-            let shown = host.present(&texture, &over, frame);
-            #[cfg(feature = "diagnostics")]
-            blinks(frame, resource, shown);
-            #[cfg(not(feature = "diagnostics"))]
-            let _ = shown;
+    if let Some((texture, over)) = picture.shown
+        && let Some(host) = crate::host::host()
+    {
+        #[cfg(feature = "diagnostics")]
+        let resource = picture.resource as This;
+        #[cfg(feature = "diagnostics")]
+        if crate::capture::listed(frame) {
+            tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
         }
+        crate::antilag::frame_rendered();
+        let shown = host.present(&texture, &over, frame);
+        #[cfg(feature = "diagnostics")]
+        blinks(frame, resource, shown);
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = shown;
     }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = picture.resource;
     // Diagnostics: the pass recorder's frame, triggers and saves.
     #[cfg(feature = "diagnostics")]
     crate::passrec::presented(frame);
@@ -1236,7 +1287,6 @@ extern "system" fn present(
     }
     // The profiler's frame: from present to present.
     bogdy_tracy::frame_mark();
-    S_OK
 }
 /// Diagnostics: logs a presented frame that is black after one that was
 /// not, with what was presented and how many draws ran since.

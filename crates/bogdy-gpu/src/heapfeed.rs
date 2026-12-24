@@ -309,7 +309,7 @@ fn staged_offset(at: u64, len: u64, room: u64, next: u64, bytes: u64) -> Option<
 }
 
 /// Extending into staging padding bypasses push_queued. Protect the new
-/// tail too, since its destination can be in the next 64 KiB stripe.
+/// tail too, since its destination can be in the next stripe ([`direct::SPAN`]).
 fn extend_staged(
     at: u64,
     len: &mut u64,
@@ -358,6 +358,13 @@ const MAX_SPAN_BYTES: u64 = 256 << 10;
 /// Maximum total gap bytes bridged across one flush batch.
 const MAX_BRIDGED_GAP_BYTES: u64 = 1024 << 10;
 
+/// The widest gap a coalesced copy may bridge. A gap of a whole stripe
+/// ([`direct::SPAN`]) could hold one that was never marked pending: a later
+/// write in place there would be overwritten by the copy's older bytes.
+const COALESCE_GAP_MOST: u64 = direct::SPAN as u64 - 1;
+const _: () = assert!(COALESCE_GAP <= COALESCE_GAP_MOST);
+
+/// `BOGDY_HEAP_GAP` in bytes, at most [`COALESCE_GAP_MOST`].
 fn coalesce_gap() -> u64 {
     static GAP: OnceLock<u64> = OnceLock::new();
     *GAP.get_or_init(|| {
@@ -365,6 +372,7 @@ fn coalesce_gap() -> u64 {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(COALESCE_GAP)
+            .min(COALESCE_GAP_MOST)
     })
 }
 

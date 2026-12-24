@@ -137,6 +137,53 @@ fn transfer_word(host: &Host, heap: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATE
     buffer.unwrap()
 }
 
+// Run alone, with BOGDY_TILED_COPY_QUEUE=1 and without it: a heap copy sent
+// after copies that wait for a tile mapping passes them only with the queue.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated process and a D3D12 adapter with graphics and copy queues"]
+fn heap_copies_pass_pending_tile_waits_only_with_their_own_queue() {
+    use crate::queues::GRAPHICS;
+
+    let host = host().expect("a D3D12 device with enhanced barriers");
+    let split = host.tiled_copies.is_some();
+    println!("D3D12 adapter: {}, tiled copy queue={split}", adapter_name(host));
+    let _submission = host.submitted.lock().unwrap();
+    assert_eq!(submissions(), (0, 0), "run this test alone");
+    let upload = transfer_word(host, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    let readback = || transfer_word(host, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    let (pieces, heap) = (readback(), readback());
+    let number = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+    retire((upload.clone(), pieces.clone(), heap.clone()));
+
+    let gate = QueueGate::new(host, GRAPHICS, Duration::from_secs(5));
+    host.geometry_tiles_sent();
+    host.copies_behind_tiles();
+    for (class, to) in [(CopyClass::Pieces, &pieces), (CopyClass::Heap, &heap)] {
+        host.copy_send(number, &[CopyUp { class, to, from: &upload, offset: 0, at: 0, len: 4 }]);
+    }
+    host.behind_copies(GRAPHICS);
+    let after: ID3D12Fence = unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+    unsafe { host.queues[GRAPHICS].Signal(&after, 1) }.unwrap();
+
+    let sent = host.copy_sent.load(Ordering::Acquire);
+    assert_eq!(sent, 1);
+    if split {
+        wait_for_marker(&host.copy_fence, sent);
+        let tiled = host.tiled_copies.as_ref().unwrap();
+        assert_eq!(tiled.sent.load(Ordering::Acquire), 1);
+        assert_eq!(unsafe { tiled.fence.GetCompletedValue() }, 0, "a copy passed its tile mapping");
+    } else {
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(unsafe { host.copy_fence.GetCompletedValue() }, 0);
+    }
+    assert!(gate.is_closed(), "graphics gate timed out");
+    drop(gate);
+    wait_for_marker(&after, 1);
+    let (completed, stamp) = (host.fence_completed(), host.fence_stamp());
+    assert!(completed[2] >= stamp[2] && completed[3] >= stamp[3], "graphics passed copies it reads");
+}
+
 // Run this exact test in separate processes with BOGDY_TILES_AFTER_COPIES
 // unset (AMD default), 0 and 1. The host caches that policy on first use.
 #[cfg(windows)]

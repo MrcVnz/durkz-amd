@@ -143,6 +143,23 @@ fn lock() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// DXGI can send synchronous resize messages to the waiting window thread.
+/// Let sent messages run without the queue lock and leave posted messages queued.
+fn wait_for_progress(line: std::sync::MutexGuard<'static, Line>) -> std::sync::MutexGuard<'static, Line> {
+    if !present_ahead() {
+        return RAN.wait(line).unwrap_or_else(|e| e.into_inner());
+    }
+    let (line, timeout) = RAN.wait_timeout(line, std::time::Duration::from_millis(2)).unwrap_or_else(|e| e.into_inner());
+    if !timeout.timed_out() {
+        return line;
+    }
+    drop(line);
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW};
+    // SAFETY: valid output storage, no messages removed.
+    let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) };
+    lock()
+}
+
 /// Whether any queued calls have not yet finished running. False when off.
 pub(crate) fn busy() -> bool {
     on() && pending()
@@ -210,34 +227,37 @@ fn started() -> bool {
     })
 }
 
-/// Enqueues `work` in FIFO order behind previously queued calls.
-fn push(work: Work) {
+/// Enqueues `work` in FIFO order behind previously queued calls: its place
+/// in the line (0 where it ran at once).
+fn push(work: Work) -> u64 {
     if !started() {
         run(work);
-        return;
+        return 0;
     }
     let mut line = lock();
     if line.queue.len() >= MOST_QUEUED {
         let began = Instant::now();
         while line.queue.len() >= MOST_QUEUED {
-            line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
+            line = wait_for_progress(line);
         }
         add(FULL, 1);
         add(FULL_US, began.elapsed().as_micros() as u64);
     }
     line.queue.push_back((work, Instant::now()));
     line.pushed += 1;
+    let place = line.pushed;
     PUSHED.store(line.pushed, SeqCst);
     STATS[QUEUED_MOST].fetch_max(line.queue.len() as u64, Relaxed);
     drop(line);
     GIVEN.notify_one();
+    place
 }
 
 /// Enqueues a detached title submission (taken starting at `began`).
 pub(crate) fn push_lists(ahead: crate::queue::Ahead, began: Instant) {
     add(CALLS, 1);
     add(LISTS, ahead.lists() as u64);
-    push(Work::Lists(ahead));
+    let _ = push(Work::Lists(ahead));
     add(TAKE_US, began.elapsed().as_micros() as u64);
 }
 
@@ -245,6 +265,46 @@ pub(crate) fn push_lists(ahead: crate::queue::Ahead, began: Instant) {
 pub(crate) fn push_call(call: impl FnOnce() + Send + 'static) {
     add(OTHER, 1);
     push(Work::Call(Box::new(call)));
+}
+
+/// Durkz-AMD `BOGDY_PRESENT_AHEAD` (off unless `1`; only with submit ahead
+/// on and no frame generation): the title's present goes in the line as its
+/// submissions do, and its thread goes on to the next frame. It waited
+/// there 4 to 6 ms a frame in the heavy city for the line to run out
+/// (`waiting at present` in [`line`]). Off by default: in game that wait
+/// went to 0 and the frame rate did not rise (22-12 run 10).
+pub(crate) fn present_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = on()
+            && bogdy_core::switches::var("BOGDY_PRESENT_AHEAD")
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        if on {
+            tracing::info!("present ahead (BOGDY_PRESENT_AHEAD=1): the title's present goes in submit ahead's line, at most one waiting");
+        }
+        on
+    })
+}
+
+/// The place in the line of the newest present sent ahead ([`push_present`]).
+static PRESENT_PLACE: AtomicU64 = AtomicU64::new(0);
+
+/// Sends the title's present ahead: first waits for the one before it to
+/// have run, so the title is at most one frame ahead of the card's sends.
+pub(crate) fn push_present(present: impl FnOnce() + Send + 'static) {
+    let before = PRESENT_PLACE.load(Relaxed);
+    if before > DONE.load(SeqCst) {
+        let began = Instant::now();
+        let mut line = lock();
+        while line.done < before {
+            line = wait_for_progress(line);
+        }
+        drop(line);
+        add(DRAINS + 2 * Drain::Present as usize, 1);
+        add(DRAINS + 2 * Drain::Present as usize + 1, began.elapsed().as_micros() as u64);
+    }
+    add(OTHER, 1);
+    PRESENT_PLACE.store(push(Work::Call(Box::new(present))), Relaxed);
 }
 
 /// Waits until every call enqueued before this point has run.
@@ -264,7 +324,7 @@ fn wait_all(why: Drain) {
         return;
     }
     while line.done < target {
-        line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
+        line = wait_for_progress(line);
     }
     drop(line);
     add(DRAINS + 2 * why as usize, 1);
@@ -288,6 +348,8 @@ fn worker() {
         use windows::Win32::System::Threading::*;
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
+    // Durkz-AMD: a core of its own (`BOGDY_CORE_THREADS_SUBMIT`).
+    crate::cores::core_threads_submit();
     loop {
         let (work, at) = {
             let mut line = lock();
@@ -397,6 +459,14 @@ pub(crate) fn line(frames: f64) {
         s[LATE],
         s[QUEUED_MOST],
     );
+    #[cfg(feature = "diagnostics")]
+    if crate::prof::sampling() {
+        tracing::info!(
+            "submit ahead parts, ms a frame over {frames:.0} frames (all threads; a part entered inside another is not \
+             in it): {}",
+            crate::submitzones::per_frame_text(frames, 20)
+        );
+    }
 }
 
 #[cfg(test)]

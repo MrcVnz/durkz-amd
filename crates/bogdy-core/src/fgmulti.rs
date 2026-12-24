@@ -26,7 +26,7 @@ pub const OWN_MIN_FPS_VAR: &str = "BOGDY_FG_OWN_MULTI_MIN_FPS";
 /// The default of [`OWN_MIN_FPS_VAR`].
 pub const DEFAULT_OWN_MIN_FPS: f32 = 30.0;
 /// The lowest [`OWN_MIN_FPS_VAR`] accepted.
-pub const LEAST_OWN_MIN_FPS: f32 = 30.0;
+pub const LEAST_OWN_MIN_FPS: f32 = 20.0;
 /// The most frames generated per frame of the title (4x).
 pub const MOST_GENERATED: u32 = 3;
 
@@ -44,7 +44,7 @@ pub fn parse_own_multi(text: Option<&str>) -> bool {
 }
 
 /// `BOGDY_FG_OWN_MULTI_MIN_FPS`'s text: a number of frames a second, kept
-/// within 30 to 240; anything else the default (30).
+/// within 20 to 240; anything else the default (30).
 pub fn parse_min_fps(text: Option<&str>) -> f32 {
     match text.map(str::trim).and_then(|t| t.parse::<f32>().ok()) {
         Some(v) if v.is_finite() => v.clamp(LEAST_OWN_MIN_FPS, 240.0),
@@ -143,7 +143,8 @@ mod tests {
         assert_eq!(parse_min_fps(None), 30.0);
         assert_eq!(parse_min_fps(Some("45")), 45.0);
         assert_eq!(parse_min_fps(Some("60")), 60.0);
-        assert_eq!(parse_min_fps(Some("5")), 30.0);
+        assert_eq!(parse_min_fps(Some("22")), 22.0);
+        assert_eq!(parse_min_fps(Some("5")), 20.0);
         assert_eq!(parse_min_fps(Some("1000")), 240.0);
         assert_eq!(parse_min_fps(Some("NaN")), 30.0);
     }

@@ -158,6 +158,17 @@ pub(crate) fn live_most(offer: u32) -> u32 {
     }
 }
 
+/// Makes our passes on a thread of its own, once: their making takes over a second, which the title would stand still
+/// for at its first frame in the world.
+pub(crate) fn prepare() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if config().own || bogdy() {
+        ONCE.call_once(|| {
+            let _ = std::thread::Builder::new().name("bogdy-fg-passes".into()).spawn(|| Gpu::get().is_some());
+        });
+    }
+}
+
 /// The settings menu's note while more than one frame is asked for.
 pub(crate) fn status_note(asked: u32) -> String {
     let c = config();
@@ -286,6 +297,10 @@ pub(crate) struct Extra {
     pub from: Source,
     pub s: f32,
     pub t: f32,
+    /// Durkz-AMD: the slot that still has FSR's middle picture. With the title's older
+    /// picture and the depths the picture is made between the title's two (`between` in
+    /// [`SOURCE`]), this one a help; else warped from `from` alone.
+    pub middle: Option<usize>,
 }
 
 /// What a frame of the title generates and shows.
@@ -368,12 +383,15 @@ pub(crate) fn plan_for(each: u32, mode: Mode) -> Plan {
                     from: Source::Slot(1),
                     s: 0.5,
                     t: 1.0 / 3.0,
+                    middle: Some(1),
                 },
                 Extra {
                     to: 1,
                     from: Source::Title,
                     s: 1.0,
                     t: 2.0 / 3.0,
+                    // (FSR's picture is in the slot written.)
+                    middle: None,
                 },
             ],
             shown: vec![(1, 3, 0), (2, 3, 1)],
@@ -388,12 +406,14 @@ pub(crate) fn plan_for(each: u32, mode: Mode) -> Plan {
                     from: Source::Slot(1),
                     s: 0.5,
                     t: 0.25,
+                    middle: Some(1),
                 },
                 Extra {
                     to: 2,
                     from: Source::Title,
                     s: 1.0,
                     t: 0.75,
+                    middle: Some(1),
                 },
             ],
             shown: vec![(1, 4, 0), (2, 4, 1), (3, 4, 2)],
@@ -644,6 +664,8 @@ pub(crate) struct Frame {
 pub(crate) struct Inputs<'a> {
     /// The title's picture (ours, kept), read by shaders outside the pixel stage.
     pub kept: &'a ID3D12Resource,
+    /// The title's picture before it, at `rest`; none after a cut or a new size.
+    pub earlier: Option<&'a ID3D12Resource>,
     /// Our generated pictures, at `rest`.
     pub generated: &'a [ID3D12Resource],
     pub rest: D3D12_RESOURCE_STATES,
@@ -654,6 +676,14 @@ pub(crate) struct Inputs<'a> {
     pub vectors: &'a ID3D12Resource,
     pub vectors_size: [u32; 2],
     pub vectors_scale: [f32; 2],
+    /// Our copy of the depth (read outside the pixel stage), the part used, and
+    /// whether nearer is larger.
+    pub depth: Option<(&'a ID3D12Resource, [u32; 2], bool)>,
+    /// The same of the frame before, and the two frames' jitter in render pixels (this one's first).
+    pub depth_before: Option<&'a ID3D12Resource>,
+    pub jitter: [[f32; 2]; 2],
+    /// [`SOURCE`]'s `back` ([`crate::dlssfg::View::back_to`]); None: the camera is not known.
+    pub back: Option<[[f32; 4]; 3]>,
 }
 
 /// The start of a frame given to FSR with `each` generated slots, at a base
@@ -862,7 +892,7 @@ impl Frame {
                     ]);
                     list.SetPipelineState(&gpu.probe);
                     for (src, prev, field) in [(first, first, 0u64), (second, first, 8)] {
-                        let table = gpu.views(host, [src, i.kept, prev, i.vectors], first, self.value, self.fence.as_ref());
+                        let table = gpu.views(host, [src, i.kept, prev, i.vectors, i.vectors], first, self.value, self.fence.as_ref());
                         list.SetComputeRootDescriptorTable(0, table);
                         let c = constants(
                             size,
@@ -898,54 +928,123 @@ impl Frame {
             }
             self.stamp(list, 2);
             if !self.plan.extras.is_empty() {
-                list.SetPipelineState(&gpu.warp);
                 // Where the interface is no plane: the title's colour without it is warped.
                 let plain = i.hudless.unwrap_or(i.kept);
                 let flags = u32::from(i.hudless.is_some());
+                // The title's two pictures with both depths. (With the interface in the
+                // picture the older one's would move with the scene: one source.)
+                let two = i.earlier.zip(i.depth).zip(i.depth_before).filter(|_| i.hudless.is_none()).and_then(
+                    |((older, (depth, part, near_is_one)), depth_before)| {
+                        depth_view(format_of(depth))?;
+                        Some((older, depth, depth_before, part, near_is_one, gpu.grid(host, 0, i.vectors_size)?, gpu.grid(host, 1, i.vectors_size)?, gpu.grid(host, 2, i.vectors_size)?))
+                    },
+                );
+                // Where the newer frame's points are at time `t`, by depth, into `grid`.
+                let splat = |grid: &ID3D12Resource, to: &ID3D12Resource, depth: &ID3D12Resource, c: &[u32; CONSTANTS]| {
+                    list.SetComputeRootUnorderedAccessView(2, grid.GetGPUVirtualAddress());
+                    let table = gpu.views(host, [i.kept, i.kept, i.kept, i.vectors, depth], to, self.value, self.fence.as_ref());
+                    list.SetComputeRootDescriptorTable(0, table);
+                    list.SetComputeRoot32BitConstants(1, c.len() as u32, c.as_ptr().cast(), 0);
+                    let written = written(grid);
+                    list.ResourceBarrier(std::slice::from_ref(&written));
+                    list.SetPipelineState(&gpu.wipe);
+                    let groups = (i.vectors_size[0] * i.vectors_size[1]).div_ceil(64);
+                    list.Dispatch(groups.min(1024), groups.div_ceil(1024), 1);
+                    list.ResourceBarrier(std::slice::from_ref(&written));
+                    list.SetPipelineState(&gpu.splat);
+                    list.Dispatch(i.vectors_size[0].div_ceil(8), i.vectors_size[1].div_ceil(8), 1);
+                    list.ResourceBarrier(std::slice::from_ref(&written));
+                };
+                // How the title darkens its corners, from its two pictures: twice, the second time closer.
+                if let Some((older, _, depth_before, _, _, _, _, lights)) = &two {
+                    let written = written(lights);
+                    list.ResourceBarrier(&[transition(older, i.rest, npsr)]);
+                    list.SetComputeRootUnorderedAccessView(4, lights.GetGPUVirtualAddress());
+                    let table = gpu.views(host, [i.kept, *older, i.kept, i.vectors, *depth_before], &i.generated[self.plan.extras[0].to], self.value, self.fence.as_ref());
+                    list.SetComputeRootDescriptorTable(0, table);
+                    for near in [0.15f32, 0.05] {
+                        let c = constants(size, i.vectors_size, i.vectors_scale, near, 0.0, 0, 0, ui_min, differs_min);
+                        list.SetComputeRoot32BitConstants(1, c.len() as u32, c.as_ptr().cast(), 0);
+                        list.SetPipelineState(&gpu.lens);
+                        list.Dispatch(160 / 8, 90u32.div_ceil(8), 1);
+                        list.ResourceBarrier(std::slice::from_ref(&written));
+                        list.SetPipelineState(&gpu.lens_solve);
+                        list.Dispatch(1, 1, 1);
+                        list.ResourceBarrier(std::slice::from_ref(&written));
+                    }
+                    list.ResourceBarrier(&[transition(older, npsr, i.rest)]);
+                }
+                let mut middle_is_there = false;
                 for e in &self.plan.extras {
                     let (Some(to), from) = (i.generated.get(e.to), e.from) else {
                         continue;
                     };
                     let src = match from {
-                        Source::Slot(k) => match i.generated.get(k) {
-                            Some(t) => t,
-                            None => continue,
-                        },
-                        Source::Title => plain,
+                        Source::Slot(k) => i.generated.get(k),
+                        Source::Title => Some(plain),
                     };
-                    let from_slot = matches!(from, Source::Slot(_));
-                    let mut before = vec![transition(
-                        to,
-                        i.rest,
-                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                    )];
-                    if from_slot {
-                        before.push(transition(src, i.rest, npsr));
+                    let Some(src) = src else { continue };
+                    let middle = e.middle.filter(|_| two.is_some()).and_then(|k| i.generated.get(k));
+                    // The two pictures it stands between, and their times.
+                    let pair = two.as_ref().map(|(older, ..)| match middle {
+                        Some(middle) if e.t < 0.5 => ([*older, middle], [0.0, 0.5]),
+                        Some(middle) => ([middle, i.kept], [0.5, 1.0]),
+                        None => ([*older, i.kept], [0.0, 1.0]),
+                    });
+                    let mut reads: Vec<&ID3D12Resource> = Vec::new();
+                    if let Some((pair, _)) = &pair {
+                        reads.extend(pair.iter().filter(|p| **p != i.kept));
+                    } else if !matches!(from, Source::Title) {
+                        reads.push(src);
                     }
+                    let mut before = vec![transition(to, i.rest, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)];
+                    before.extend(reads.iter().map(|r| transition(r, i.rest, npsr)));
                     list.ResourceBarrier(&before);
-                    let table = gpu.views(host, [src, i.kept, plain, i.vectors], to, self.value, self.fence.as_ref());
-                    list.SetComputeRootDescriptorTable(0, table);
-                    let c = constants(
-                        size,
-                        i.vectors_size,
-                        i.vectors_scale,
-                        e.s,
-                        e.t,
-                        flags,
-                        0,
-                        ui_min,
-                        differs_min,
-                    );
-                    list.SetComputeRoot32BitConstants(1, c.len() as u32, c.as_ptr().cast(), 0);
-                    list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-                    let mut after = vec![transition(
-                        to,
-                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                        i.rest,
-                    )];
-                    if from_slot {
-                        after.push(transition(src, npsr, i.rest));
+                    let mut c = constants(size, i.vectors_size, i.vectors_scale, e.s, e.t, flags, 0, ui_min, differs_min);
+                    if let (Some((_, depth, depth_before, [w, h], near_is_one, grid, half, lights)), Some((pair, times))) = (&two, &pair) {
+                        let per = [0, 1].map(|k| i.vectors_size[k] as f32 / [*w, *h][k].max(1) as f32);
+                        let [now, was] = i.jitter;
+                        c[10] = [(*near_is_one, F_NEAR_IS_ONE), (times[0] == 0.0, F_FROM_OLDER), (times[1] == 1.0, F_TO_NEWER)]
+                            .iter()
+                            .map(|(on, flag)| if *on { *flag } else { 0 })
+                            .sum();
+                        c[14] = w & 0xffff | h << 16;
+                        c[16..20].copy_from_slice(&[now[0] * per[0], now[1] * per[1], was[0], was[1]].map(f32::to_bits));
+                        c[20..22].copy_from_slice(&times.map(f32::to_bits));
+                        for (to, from) in c[24..36].iter_mut().zip(i.back.unwrap_or_default().iter().flatten()) {
+                            *to = from.to_bits();
+                        }
+                        list.SetComputeRootUnorderedAccessView(3, half.GetGPUVirtualAddress());
+                        if middle.is_some() && !middle_is_there {
+                            let mut c = c;
+                            c[9] = 0.5f32.to_bits();
+                            splat(half, to, depth, &c);
+                            middle_is_there = true;
+                        }
+                        splat(grid, to, depth, &c);
+                        list.SetComputeRootUnorderedAccessView(4, lights.GetGPUVirtualAddress());
+                        let table = gpu.views(host, [pair[1], pair[0], depth, i.vectors, depth_before], to, self.value, self.fence.as_ref());
+                        list.SetComputeRootDescriptorTable(0, table);
+                        // Where the light moved another way than the ground, by blocks; then the picture.
+                        let lit = written(lights);
+                        list.ResourceBarrier(std::slice::from_ref(&lit));
+                        list.SetPipelineState(&gpu.light);
+                        let groups = [size[0].div_ceil(BLOCK * 8), size[1].div_ceil(BLOCK * 8)];
+                        list.Dispatch(groups[0], groups[1], 1);
+                        list.ResourceBarrier(std::slice::from_ref(&lit));
+                        list.SetPipelineState(&gpu.calm);
+                        list.Dispatch(groups[0], groups[1], 1);
+                        list.ResourceBarrier(std::slice::from_ref(&lit));
+                        list.SetPipelineState(&gpu.between);
+                    } else {
+                        list.SetPipelineState(&gpu.warp);
+                        let table = gpu.views(host, [src, i.kept, plain, i.vectors, i.vectors], to, self.value, self.fence.as_ref());
+                        list.SetComputeRootDescriptorTable(0, table);
+                        list.SetComputeRoot32BitConstants(1, c.len() as u32, c.as_ptr().cast(), 0);
                     }
+                    list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+                    let mut after = vec![transition(to, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, i.rest)];
+                    after.extend(reads.iter().map(|r| transition(r, npsr, i.rest)));
                     list.ResourceBarrier(&after);
                 }
             }
@@ -997,12 +1096,15 @@ pub(crate) fn finish(frame: Frame, ran: bool, written: u32) -> Vec<(u32, u32, us
 const SOURCE: &str = r#"
 // V3.0 C (crate::fgmulti): frames between the title's, warped with its motion vectors; and the check of FSR's extra
 // outputs. Motion vectors point from the newer frame B (t = 1) to the older A (t = 0): A(p + m(p)) = B(p).
-Texture2D<float4> src : register(t0);    // the picture warped (FSR's middle frame, or B) / checked
-Texture2D<float4> titleB : register(t1); // B with its interface
+Texture2D<float4> src : register(t0);    // the picture warped (FSR's middle frame, or B) / checked / between: the later
+Texture2D<float4> titleB : register(t1); // B with its interface / between: the earlier
 Texture2D<float4> plainB : register(t2); // B without its interface (or B) / the first output
 Texture2D<float4> mv : register(t3);
+Texture2D<float4> depth : register(t4);  // splat: the newer frame's; between: the older's
 RWTexture2D<float4> dst : register(u0);
 RWByteAddressBuffer counts : register(u1);
+RWByteAddressBuffer half_grid : register(u2); // between: the grid at the middle picture's time
+RWByteAddressBuffer lights : register(u3); // light's blocks
 SamplerState lin : register(s0);
 cbuffer C : register(b0) {
     uint2 osz;      // the pictures' size
@@ -1015,7 +1117,15 @@ cbuffer C : register(b0) {
     uint at;        // the check: the counts' byte offset
     float ui_min;   // B against B without the interface: the interface where they differ more
     float differs_min;
-    uint2 pad;
+    uint dsz;       // splat, between: the depths' part used, 16 bits each
+    uint pad;
+    float2 jitter;   // of the newer frame's vectors and depth, in the vectors' pixels
+    float2 jitter_a; // of the older frame's depth, in its pixels
+    float2 times;    // between: the times of its two sources
+    float2 unused;
+    // A point of the newer frame that stands still in the world (its place, -1 to 1, 1, its nearness) to its place in
+    // the older frame, times its distance there over its distance here, which is the third; all 0: not known.
+    float4 back[3];
 };
 #define F_UI 1u
 float2 motion(float2 q) {
@@ -1053,6 +1163,751 @@ float4 sampled(Texture2D<float4> tex, float2 q) { return tex.SampleLevel(lin, q 
     dst[id.xy] = c;
 }
 
+// Durkz-AMD: the newer frame's points put where they are at time t (after Mob-FGSR's depth-aware splatting, SIGGRAPH
+// 2024; our own code), on the motion vectors' grid: of the points that land on a cell the nearest stays, by its
+// distance at that time. A cell is 12 bits of that nearness (larger is nearer) and the way back to the point's texel;
+// 0: no point of the newer frame is there at t, so the older one has what is seen.
+#define F_FROM_OLDER 2u  // between: the earlier source is the title's older picture, with its depth
+#define F_NEAR_IS_ONE 4u
+#define F_TO_NEWER 8u    // between: the later source is the title's newer picture
+#define REACH 511
+uint cell(int2 g) { return 4u * (uint(g.y) * vsz.x + uint(g.x)); }
+float nearness(int2 i) {
+    const float z = depth.Load(int3(i, 0)).x;
+    return max((flags & F_NEAR_IS_ONE) != 0u ? z : 1.0 - z, 0.0);
+}
+// A float's leading bits keep the order and the same relative step (under a hundredth) near and far.
+// (The sky's, 0, is the least there is: 1.)
+uint key_of(float z) { return uint(min(max(int(asuint(max(z, 0.0)) >> 16) - 12288, 1), 4095)); }
+float nearness_of(uint v) { return asfloat(((v >> 20) + (96u << 7)) << 16); }
+// How much farther a point of the newer frame was in the older one: what stands still in the world, by the camera;
+// what moves by itself, as far as it is now.
+float farther(float2 p, float z, float2 m) {
+    const float4 at = float4(p.x * 2.0 / float(osz.x) - 1.0, 1.0 - p.y * 2.0 / float(osz.y), 1.0, z);
+    const float w = dot(back[2], at);
+    if (w <= 1e-3)
+        return 1.0;
+    const float2 was = float2(dot(back[0], at), dot(back[1], at)) / w;
+    const float2 still = float2(was.x + 1.0, 1.0 - was.y) * 0.5 * float2(osz) - p;
+    return all(abs(still - m) < 1.5 + 0.03 * abs(m)) ? w : 1.0;
+}
+// The nearness in the older frame of a point at p in the newer one, from its nearness z at time t; and how much
+// nearer than that the older frame's depth may be before something else hides the point there.
+float2 back_then(float2 p, float z, float2 m) {
+    const float k = dot(back[2].xyz, float3(p.x * 2.0 / float(osz.x) - 1.0, 1.0 - p.y * 2.0 / float(osz.y), 1.0));
+    const float now = z * (t + (1.0 - t) * k) / max(1.0 - z * (1.0 - t) * back[2].w, 1e-3);
+    const float w = farther(p, now, m);
+    return w == 1.0 ? float2(z, 1.12) : float2(now / w, 1.04);
+}
+[numthreads(64, 1, 1)] void wipe(uint3 group : SV_GroupID, uint3 id : SV_GroupThreadID) {
+    const uint i = (group.y * 1024u + group.x) * 64u + id.x;
+    if (i < vsz.x * vsz.y)
+        counts.Store(4u * i, 0u);
+}
+[numthreads(8, 8, 1)] void splat(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= vsz))
+        return;
+    const float2 m = mv.Load(int3(id.xy, 0)).xy * vscale;
+    const int2 to = int2(floor(float2(id.xy) + 0.5 - jitter + m * (1.0 - t)));
+    const int2 way = to - int2(id.xy);
+    if (any(to < 0) || any(to >= int2(vsz)) || any(abs(way) > REACH))
+        return;
+    const float z = nearness(int2(id.xy * uint2(dsz & 0xffffu, dsz >> 16) / vsz));
+    const float w = farther((float2(id.xy) + 0.5 - jitter) * to_out, z, m * to_out);
+    counts.InterlockedMax(cell(to), key_of(z / lerp(1.0, w, 1.0 - t)) << 20 | uint(way.x + REACH + 1) << 10 | uint(way.y + REACH + 1));
+}
+// (The load is always made, both sides of a choice are: kept inside, a root view has no bounds of its own.)
+uint seen(RWByteAddressBuffer grid, int2 g) {
+    const uint v = grid.Load(cell(clamp(g, 0, int2(vsz) - 1)));
+    return any(g < 0) || any(g >= int2(vsz)) ? 0u : v;
+}
+int2 texel_of(uint v, int2 g) { return clamp(g - (int2(v >> 10 & 1023u, v & 1023u) - (REACH + 1)), 0, int2(vsz) - 1); }
+float2 motion_of(uint v, int2 g) { return mv.Load(int3(texel_of(v, g), 0)).xy * vscale * to_out; }
+// The newer frame's motion at its point p, between texels.
+float2 motion_at(float2 p) {
+    const float2 i = p / to_out + jitter - 0.5;
+    const int2 a = int2(floor(i));
+    const float2 f = i - float2(a);
+    float2 m[4];
+    for (int k = 0; k < 4; ++k)
+        m[k] = mv.Load(int3(clamp(a + int2(k & 1, k >> 1), 0, int2(vsz) - 1), 0)).xy;
+    return lerp(lerp(m[0], m[1], f.x), lerp(m[2], m[3], f.x), f.y) * vscale * to_out;
+}
+bool inside(float2 q) { return all(q >= 0.0) && all(q < float2(osz)); }
+
+// The title darkens its picture towards the corners, more the faster it goes: that stands still on the screen while what
+// is under it moves, so a picture moved carried it along, and its edge was seen as a frame inside the picture. How much
+// is found from the title's two pictures, frame by frame: the logarithm of the gain at a place, three weights of LENS_OF.
+// They are kept from frame to frame at the start of `lights`; the sums of the fit behind them; then `light`'s blocks.
+#define LENS_SUMS 16u
+#define LIGHTS_AT 64u
+float3 lens_of(float2 q) {
+    const float2 u = q * 2.0 / float2(osz) - 1.0, uu = u * u;
+    return float3(uu, 0.25 * (uu.x + uu.y) * (uu.x + uu.y));
+}
+static float3 lens_now = 0.0;
+// What a colour at p is worth at q.
+float gain(float2 p, float2 q) { return exp(dot(lens_now, lens_of(q) - lens_of(p))); }
+float bright(Texture2D<float4> tex, float2 q) {
+    float3 sum = 0.0;
+    for (int k = 0; k < 4; ++k)
+        sum += sampled(tex, q + float2(k & 1 ? 3.0 : -3.0, k & 2 ? 3.0 : -3.0)).rgb;
+    return dot(sum, 1.0 / 12.0);
+}
+[numthreads(8, 8, 1)] void lens(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= 160u || id.y >= 90u)
+        return;
+    const float2 q = (float2(id.xy) + 0.5) * float2(osz) / float2(160.0, 90.0), m = motion(q), a = q + m;
+    if (!inside(a) || dot(m, m) < 36.0)
+        return;
+    const float was = bright(titleB, a), now = bright(src, q);
+    if (min(was, now) < 0.04)
+        return;
+    const float d = clamp(log(was / now), -1.0, 1.0);
+    const float3 by = lens_of(a) - lens_of(q);
+    // (s: how far from what is known a point may be before it is taken for something else, a shadow or a car.)
+    const float off = (d - dot(by, asfloat(lights.Load3(0u)))) / s;
+    const float w = 65536.0 / ((1.0 + off * off) * (1.0 + off * off));
+    const float sums[9] = { by.x * by.x, by.x * by.y, by.x * by.z, by.y * by.y, by.y * by.z, by.z * by.z, by.x * d, by.y * d, by.z * d };
+    for (uint k = 0; k < 9u; ++k)
+        lights.InterlockedAdd(LENS_SUMS + 4u * k, asuint(int(sums[k] * w)));
+}
+[numthreads(1, 1, 1)] void lens_solve() {
+    float v[9];
+    for (uint k = 0; k < 9u; ++k) {
+        v[k] = float(asint(lights.Load(LENS_SUMS + 4u * k))) / 65536.0;
+        lights.Store(LENS_SUMS + 4u * k, 0u);
+    }
+    // With little that moves, near what it was.
+    const float hold = 1.0;
+    float3 was = asfloat(lights.Load3(0u));
+    was = any(isnan(was)) ? 0.0 : clamp(was, -4.0, 4.0);
+    const float3 r0 = float3(v[0] + hold, v[1], v[2]), r1 = float3(v[1], v[3] + hold, v[4]), r2 = float3(v[2], v[4], v[5] + hold);
+    const float3 to = float3(v[6], v[7], v[8]) + hold * was;
+    const float whole = dot(r0, cross(r1, r2));
+    const float3 found = float3(dot(to, cross(r1, r2)), dot(to, cross(r2, r0)), dot(to, cross(r0, r1))) / max(whole, 1e-6);
+    lights.Store3(0u, asuint(any(isnan(found)) ? was : clamp(found, -4.0, 4.0)));
+}
+// How far inside the picture: none at its edge, all of it two dozen pixels in.
+float inward(float2 q) {
+    const float2 d = min(q, float2(osz) - q) - 1.0;
+    return saturate(min(d.x, d.y) / 24.0);
+}
+
+// tex at q through a Catmull-Rom kernel (nine bilinear reads), kept between the four texels around q: a picture moved
+// by a part of a pixel stays as sharp as the title's own beside it.
+float3 sharp(Texture2D<float4> tex, float2 q) {
+    const float2 c = floor(q - 0.5) + 0.5, f = q - c;
+    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+    const float2 at[3] = { c - 1.0, c + w2 / w12, c + 2.0 }, w[3] = { w0, w12, w3 };
+    float3 sum = 0.0;
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 3; ++x)
+            sum += sampled(tex, float2(at[x].x, at[y].y)).rgb * (w[x].x * w[y].y);
+    float3 low = 1e9, high = -1e9;
+    for (int k = 0; k < 4; ++k) {
+        const float3 v = tex.Load(int3(clamp(int2(c) + int2(k & 1, k >> 1), 0, int2(osz) - 1), 0)).rgb;
+        low = min(low, v);
+        high = max(high, v);
+    }
+    return clamp(sum, low, high);
+}
+
+// Between its two sources, of times.x (titleB) and times.y (src): where a point seen at q at t, of motion m, is in each.
+float2 in_first(float2 q, float2 m) { return q + m * (t - times.x); }
+float2 in_second(float2 q, float2 m) { return q - m * (times.y - t); }
+float differ(float2 q, float2 m) {
+    const float2 a = in_first(q, m), b = in_second(q, m);
+    return inside(a) && inside(b) ? most(abs(sampled(titleB, a).rgb * gain(a, q) - sampled(src, b).rgb * gain(b, q))) : 0.25;
+}
+// Whether the middle picture has a point of motion m and nearness key at q (0: ground the newer frame hides): not where
+// another, nearer one is, nor a cell from it, where the picture's edge has some of both.
+bool in_middle(float2 q, float2 m, uint key, bool strict) {
+    const int2 g = int2(floor(q / to_out));
+    static const int2 by[5] = { int2(0, 0), int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+    bool any_there = false;
+    for (uint k = 0; k < (strict ? 5u : 1u); ++k) {
+        const uint v = seen(half_grid, g + by[k]);
+        if (v == 0u)
+            continue;
+        const float2 other = motion_of(v, g + by[k]) - m;
+        if (dot(other, other) >= 4.0 + 0.0025 * dot(m, m) && (v >> 20) > key + 3u)
+            return false;
+        any_there = true;
+    }
+    return any_there || key == 0u;
+}
+
+// What is seen at q at time t: its motion, its grid entry (0: hidden in the newer frame, with the ground around it).
+struct Seen { float2 m; uint v; bool hole; uint front; float2 beside; float2 front_m; };
+Seen point_at(float2 q) {
+    const int2 g = clamp(int2(q / to_out), 0, int2(vsz) - 1);
+    uint here = seen(counts, g);
+    uint nearest = here, filled = 0u;
+    int2 near_at = g;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            const uint v = seen(counts, g + int2(x, y));
+            filled += v != 0u ? 1u : 0u;
+            if (v > nearest) { nearest = v; near_at = g + int2(x, y); }
+        }
+    Seen s;
+    s.front = 0u;
+    s.beside = 0.0;
+    s.front_m = 0.0;
+    // The edge of something nearer that goes its own way: along with it, so that its smooth edge comes whole out of one
+    // picture and not in steps out of two.
+    const float2 aside = nearest != here && here != 0u ? motion_of(nearest, near_at) - motion_of(here, g) : 0.0;
+    // (A cell nobody came to, among cells of one surface, is a crack in it; else a hole.)
+    const bool edge = nearest != 0u && (here == 0u ? filled >= 5u : (nearest >> 20) > (here >> 20) + 3u && dot(aside, aside) > 0.5);
+    s.hole = here == 0u && !edge;
+    if (edge) {
+        s.m = motion_of(nearest, near_at);
+        s.v = nearest;
+    } else if (!s.hole) {
+        s.m = motion_of(here, g);
+        s.v = here;
+        // Between texels, where that is the same surface.
+        const float2 fine = motion_at(q - s.m * (1.0 - t));
+        if (all(abs(fine - s.m) < 0.75))
+            s.m = fine;
+    } else {
+        // What the newer frame hides: the ground around it, the farthest point found.
+        static const int2 ways[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
+        s.m = motion_at(q);
+        s.v = 0u;
+        uint found[8], front = 0u, ground = 0xfffu;
+        int far[8];
+        uint k;
+        for (k = 0; k < 8; ++k) {
+            found[k] = 0u;
+            far[k] = 1000;
+            for (int r = 1; r <= 96; r += max(1, r / 3)) {
+                const uint v = seen(counts, g + ways[k] * r);
+                if (v != 0u) {
+                    found[k] = v;
+                    far[k] = r;
+                    if ((v >> 20) > front)
+                        s.front_m = motion_of(v, g + ways[k] * r);
+                    front = max(front, v >> 20);
+                    ground = min(ground, v >> 20);
+                    break;
+                }
+            }
+        }
+        // The closest of what is well behind the nearest; with nothing before it, as past the edge of the picture, the farthest.
+        int least = 1000;
+        for (k = 0; k < 8; ++k)
+            if (found[k] != 0u && (front > ground + 24u ? (found[k] >> 20) + 24u <= front && far[k] < least : (found[k] >> 20) == ground)) {
+                least = far[k];
+                s.v = found[k];
+                s.m = motion_of(found[k], g + ways[k] * far[k]);
+                s.beside = float2(ways[k] * (far[k] + 2)) * to_out;
+            }
+        s.front = max(front, ground) << 20;
+        if (nearest != 0u && front > ground + 6u && (nearest >> 20) + 12u > front) {
+            s.hole = false;
+            s.v = nearest;
+            s.m = motion_of(nearest, near_at);
+        }
+    }
+    return s;
+}
+// Whether the older frame shows that point, at a there: by its own depth, against the point's distance then.
+bool in_older(float2 a, float2 q, Seen s, bool strict) {
+    if (s.v == 0u)
+        return true;
+    const float2 size = float2(dsz & 0xffffu, dsz >> 16);
+    const float2 then = back_then(q - s.m * (1.0 - t), nearness_of(s.v), s.m);
+    float most_near = then.x * (s.hole ? 1.15 : then.y) + 1e-6;
+    if (s.hole)
+        // (What stands before it is not it; all that is well behind that may be.)
+        most_near = max(most_near, then.x * sqrt(max(nearness_of(s.front) / max(nearness_of(s.v), 1e-6), 1.0)));
+    for (int k = 0; k < (strict ? 4 : 1); ++k) {
+        const float2 by = strict ? float2(k & 1 ? 1.25 : -1.25, k & 2 ? 1.25 : -1.25) : 0.0;
+        if (nearness(clamp(int2(a * size / float2(osz) + jitter_a + by), 0, int2(size) - 1)) > most_near)
+            return false;
+    }
+    return true;
+}
+// Whether the point at p in a source is by the outline of something nearer that goes another way. The title blurs what
+// moves, so that thing's colour is over the ground some pixels beside it: ground taken from there and moved with the
+// ground leaves an empty outline standing next to it. The way off that thing (none: 0).
+#define OFF_SMEAR 5.0
+#define SMEARED 0.9
+static const int2 beside[8] = { int2(4, 4), int2(-4, 4), int2(4, -4), int2(-4, -4), int2(7, 0), int2(-7, 0), int2(0, 7), int2(0, -7) };
+float2 smeared_middle(float2 p, float2 m, uint key) {
+    const int2 g = int2(floor(p / to_out));
+    float2 away = 0.0;
+    for (uint k = 0; k < 8; ++k) {
+        const uint v = seen(half_grid, g + beside[k]);
+        const float2 other = motion_of(v, g + beside[k]) - m;
+        if (v != 0u && (v >> 20) > key + 6u && dot(other, other) >= 64.0 + 0.0025 * dot(m, m))
+            away -= float2(beside[k]);
+    }
+    return away;
+}
+float2 smeared_newer(float2 p, float2 m, float z) {
+    const int2 size = int2(dsz & 0xffffu, dsz >> 16);
+    const int2 g = int2(floor(p / to_out + jitter));
+    float2 away = 0.0;
+    for (uint k = 0; k < 8; ++k) {
+        const int2 at = clamp(g + beside[k], 0, int2(vsz) - 1);
+        const float there = plainB.Load(int3(at * size / int2(vsz), 0)).x;
+        const float2 other = mv.Load(int3(at, 0)).xy * vscale * to_out - m;
+        if (((flags & F_NEAR_IS_ONE) != 0u ? there : 1.0 - there) > z * 1.06 && dot(other, other) >= 64.0 + 0.0025 * dot(m, m))
+            away -= float2(beside[k]);
+    }
+    return away;
+}
+float2 smeared_older(float2 a, float2 q, Seen s) {
+    const int2 size = int2(dsz & 0xffffu, dsz >> 16);
+    const float most_near = back_then(q - s.m * (1.0 - t), nearness_of(s.v), s.m).x * 1.12 + 1e-6;
+    const int2 g = int2(floor(a * float2(size) / float2(osz) + jitter_a));
+    float2 away = 0.0;
+    for (uint k = 0; k < 8; ++k)
+        if (nearness(clamp(g + beside[k], 0, size - 1)) > most_near)
+            away -= float2(beside[k]);
+    return away;
+}
+// Whether something nearer that moves is so near p, along the way of what is seen there, that its smear reaches p: the
+// title's blur is as long as the way it goes. By the step in the depth: both sides of p are looked at, as ground alone
+// comes nearer on one side as much as it goes away on the other. `which`: 0 the older, 1 the middle, 2 the newer picture.
+int key_in(uint which, float2 p, out float2 way) {
+    way = 1000.0;
+    [branch] if (which == 1u) {
+        const int2 g = int2(floor(p / to_out));
+        const uint v = seen(half_grid, g);
+        way = motion_of(v, g);
+        return v == 0u ? -1 : int(v >> 20);
+    }
+    const int2 size = int2(dsz & 0xffffu, dsz >> 16);
+    [branch] if (which == 0u)
+        return int(key_of(nearness(clamp(int2(p * float2(size) / float2(osz) + jitter_a), 0, size - 1))));
+    const int2 g = int2(floor(p / to_out + jitter));
+    way = mv.Load(int3(clamp(g, 0, int2(vsz) - 1), 0)).xy * vscale * to_out;
+    const float there = plainB.Load(int3(clamp(g * size / int2(vsz), 0, size - 1), 0)).x;
+    return int(key_of(max((flags & F_NEAR_IS_ONE) != 0u ? there : 1.0 - there, 0.0)));
+}
+bool smear_reaches(uint which, float2 p, float2 m) {
+    float2 way;
+    int hits = 0;
+    const int own = key_in(which, p, way);
+    if (own < 0 || dot(m, m) < 400.0)
+        return false;
+    for (int k = 1; k <= 6; ++k) {
+        const float2 by = m * (0.52 * float(k) / 6.0);
+        float2 one_way, two_way;
+        const int one = key_in(which, p + by, one_way), two = key_in(which, p - by, two_way);
+        if (one < 0 || two < 0)
+            continue;
+        const float2 nearer = one > two ? one_way : two_way;
+        if (max(one, two) > own + 36 && one + two > 2 * own + 36 && dot(nearer, nearer) > 400.0)
+            if (++hits >= 1)
+                return true;
+    }
+    return false;
+}
+// How much of that point each of the two sources has.
+float2 shares(float2 q, Seen s, bool strict) {
+    const float2 a = in_first(q, s.m), b = in_second(q, s.m);
+    float2 has = float2(inward(a), inward(b));
+    if (has.x > 0.0) {
+        bool there = true;
+        if ((flags & F_FROM_OLDER) != 0u)
+            there = in_older(a, q, s, strict);
+        else
+            there = in_middle(a, s.m, s.hole ? 0u : s.v >> 20, strict);
+        has.x *= there ? 1.0 : 0.0;
+    }
+    if (has.y > 0.0)
+        has.y *= ((flags & F_TO_NEWER) != 0u ? !s.hole : in_middle(b, s.m, s.hole ? 0u : s.v >> 20, strict)) ? 1.0 : 0.0;
+    return has;
+}
+
+// Light that moves another way than what it falls on (the shadow under a car or a runner, a reflection), which the
+// motion vectors do not know: by blocks of the picture, over the ground around each, the way that joins the two sources
+// better than the surfaces' own motion does, and by how much. (By regions: where a shadow is thin the ground's motion
+// joins lit ground to lit ground across it, and only what is around tells.) A block is the way, two halves, and its weight.
+#define BLOCK 16u
+#define TAPS 5
+// Of the picture's blocks, how many may be guessed (of 10000): more, and the picture before is shown again, as with FSR alone.
+#define GUESSED 120u
+// (And at least so many: of a small picture's few blocks some are soon a large part.)
+#define GUESSED_LEAST 100u
+#define GUESSES_NOW 52u
+#define GUESSES 56u
+#define LENS 0.02
+#define CHANGED 0.016
+uint2 blocks() { return (osz + BLOCK - 1u) / BLOCK; }
+[numthreads(8, 8, 1)] void light(uint3 id : SV_DispatchThreadID) {
+    lens_now = asfloat(lights.Load3(0u));
+    if (any(id.xy >= blocks()))
+        return;
+    const float2 q = (float2(id.xy) + 0.5) * float(BLOCK);
+    const float apart = 14.0;
+    const Seen here = point_at(q);
+    const float2 shown = shares(q, here, false);
+    [branch] if (here.v != 0u && shown.x + shown.y <= 0.0) {
+        uint was;
+        lights.InterlockedAdd(GUESSES_NOW, 1u, was);
+    }
+    float own[TAPS * TAPS], total = 0.0, weights = 0.0;
+    float3 apart_by[TAPS * TAPS], mean = 0.0;
+    uint what[TAPS * TAPS];
+    float rough = 0.0;
+    float2 at[TAPS * TAPS];
+    int k;
+    for (k = 0; k < TAPS * TAPS; ++k) {
+        const float2 by = float2(k % TAPS - TAPS / 2, k / TAPS - TAPS / 2);
+        at[k] = q + by * apart;
+        own[k] = 0.0;
+        apart_by[k] = 0.0;
+        what[k] = 0u;
+        const int2 g = int2(floor(at[k] / to_out));
+        const uint v = seen(counts, g);
+        if (v == 0u || !inside(at[k]))
+            continue;
+        what[k] = v;
+        const float2 m = motion_of(v, g), one = in_first(at[k], m), two = in_second(at[k], m);
+        if (!inside(one) || !inside(two))
+            continue;
+        own[k] = exp(-dot(by, by) / 4.5);
+        apart_by[k] = sampled(titleB, one).rgb * gain(one, at[k]) - sampled(src, two).rgb * gain(two, at[k]);
+        rough += own[k] * most(abs(apart_by[k]));
+        weights += own[k];
+    }
+    // (Most of a picture: nothing there moved another way.)
+    if (rough <= 0.008 * weights) {
+        lights.Store2(LIGHTS_AT + 8u * (id.y * blocks().x + id.x), uint2(0u, 0u));
+        return;
+    }
+    weights = 0.0;
+    for (k = 0; k < TAPS * TAPS; ++k) {
+        if (own[k] <= 0.0)
+            continue;
+        Seen s;
+    s.front = 0u;
+    s.beside = 0.0;
+    s.front_m = 0.0;
+        s.m = motion_of(what[k], int2(floor(at[k] / to_out)));
+        s.v = what[k];
+        s.hole = false;
+        const float2 has = shares(at[k], s, true);
+        // (Ground that only one source has says nothing: beside whatever moves before it there is always some.)
+        if (min(has.x, has.y) <= 0.0)
+            own[k] = 0.0;
+        mean += own[k] * apart_by[k];
+        weights += own[k];
+    }
+    // (A little, and the same all over, is what `lens` left.)
+    mean = clamp(mean / max(weights, 1e-3), -LENS, LENS);
+    for (k = 0; k < TAPS * TAPS; ++k)
+        total += own[k] * most(abs(apart_by[k] - mean));
+    float2 way = 0.0;
+    float won = 0.0;
+    if (weights > 1.5 && total / weights > CHANGED) {
+        static const int2 around[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
+        float least = 1e9;
+        for (uint c = 0; c < 25u; ++c) {
+            float2 m = 0.0;
+            if (c >= 17u)
+                m = way + float2(around[c - 17u]) * 4.0;
+            else if (c > 0u)
+                m = motion_at(q + float2(around[(c - 1u) & 7u]) * (c < 9u ? 48.0 : 160.0));
+            float sum = 0.0;
+            for (k = 0; k < TAPS * TAPS; ++k)
+                if (own[k] > 0.0)
+                    sum += own[k] * differ(at[k], m);
+            sum += c == 0u ? 0.0 : 0.0005 * weights;
+            if (sum < least) { least = sum; way = m; }
+        }
+        won = smoothstep(0.35, 0.65, 1.0 - least / total) * smoothstep(0.012, 0.03, (total - least) / weights);
+    }
+    lights.Store2(LIGHTS_AT + 8u * (id.y * blocks().x + id.x), uint2(f32tof16(way.x) | f32tof16(way.y) << 16, asuint(won)));
+}
+
+// Each block's way by what the blocks around it found, so that one alone does not go its own: the way with the most
+// blocks behind it, and their weight. Into the second half of the buffer.
+[numthreads(8, 8, 1)] void calm(uint3 id : SV_DispatchThreadID) {
+    const uint2 n = blocks();
+    if (any(id.xy >= n))
+        return;
+    [branch] if (all(id.xy == 0u)) {
+        // (Let go of little by little: both pictures of a pair alike, and not in and out of it from frame to frame.)
+        lights.Store(GUESSES, max(lights.Load(GUESSES_NOW), lights.Load(GUESSES) * 4u / 5u));
+        lights.Store(GUESSES_NOW, 0u);
+    }
+    float2 ways[25];
+    float w[25], sum = 0.0, all_of_it = 0.0;
+    int k, j;
+    for (k = 0; k < 25; ++k) {
+        const int2 by = int2(k % 5 - 2, k / 5 - 2), b = int2(id.xy) + by;
+        const bool there = all(b >= 0) && all(b < int2(n));
+        const uint2 at = uint2(clamp(b, 0, int2(n) - 1));
+        const uint2 v = lights.Load2(LIGHTS_AT + 8u * (at.y * n.x + at.x));
+        ways[k] = float2(f16tof32(v.x), f16tof32(v.x >> 16));
+        const float near = there ? exp(-dot(float2(by), float2(by)) / 3.0) : 0.0;
+        w[k] = near * asfloat(v.y);
+        all_of_it += near;
+        sum += w[k];
+    }
+    float2 way = 0.0;
+    if (sum > 0.0) {
+        float most_behind = -1.0;
+        for (k = 0; k < 25; ++k) {
+            if (w[k] <= 0.0)
+                continue;
+            float behind = 0.0;
+            for (j = 0; j < 25; ++j) {
+                const float2 d = ways[j] - ways[k];
+                behind += w[j] * saturate(1.0 - dot(d, d) / 100.0);
+            }
+            if (behind > most_behind) { most_behind = behind; way = ways[k]; }
+        }
+        float2 mean = 0.0;
+        float part = 0.0;
+        for (k = 0; k < 25; ++k) {
+            const float2 d = ways[k] - way;
+            const float in_line = w[k] * saturate(1.0 - dot(d, d) / 100.0);
+            mean += in_line * ways[k];
+            part += in_line;
+        }
+        way = mean / part;
+        sum = part;
+    }
+    lights.Store2(LIGHTS_AT + 8u * ((id.y + n.y) * n.x + id.x), uint2(f32tof16(way.x) | f32tof16(way.y) << 16, asuint(smoothstep(0.08, 0.3, sum / all_of_it))));
+}
+
+// A colour read at p, without what is smeared over it: as much of it as is that thing's goes, for the ground around a few
+// pixels off it. (Its mean: single pixels moved would stand out of the ground they come to.)
+float3 off_smear(Texture2D<float4> tex, float2 p, float2 way, float3 c) {
+    way /= max(length(way), 1e-3);
+    const float2 across = float2(-way.y, way.x) * 2.0;
+    const float3 thing = sampled(tex, p - way * 8.0).rgb;
+    const float3 ground = 0.25 * (sampled(tex, p + way * OFF_SMEAR + across).rgb + sampled(tex, p + way * OFF_SMEAR - across).rgb
+        + sampled(tex, p + way * (OFF_SMEAR + 3.0) + across).rgb + sampled(tex, p + way * (OFF_SMEAR + 3.0) - across).rgb);
+    const float3 to = thing - ground;
+    const float apart = dot(to, to);
+    return apart < 0.004 ? c : lerp(c, ground, smoothstep(0.2, SMEARED, dot(c - ground, to) / apart));
+}
+// The picture at t between two others, the title's older or FSR's middle one, and FSR's middle or the title's newer one:
+// both read along the motion of the point seen at q. A point only one of them sees is taken from that one; where the
+// light moved another way than the point, both along the light's. Two that differ are never laid over each other: that
+// is the ghost frame generation is known for.
+float3 lit_at(Texture2D<float4> tex, float2 p, float2 q) { return sampled(tex, p).rgb * gain(p, q); }
+// Where the two sources do not join along the motion of what is seen: the way that joins them there, if one does (of
+// nothing, as beside a car the camera follows, or of what is around), and how surely. A shadow's edge, a reflection or
+// smoke over the ground goes such a way; moved with the ground it stands a second time beside itself.
+float differ_around(float2 q, float2 m) {
+    // (Over some ground around, so that pixels beside each other find the same.)
+    float sum = 0.0;
+    for (int k = 0; k < 16; ++k) {
+        const float a = 2.39996 * float(k);
+        sum += differ(q + 24 * sqrt((float(k) + 0.2) / 16.0) * float2(cos(a), sin(a)), m);
+    }
+    return sum / 16.0;
+}
+float3 other_way(float2 q, Seen s) {
+    const float2 m = s.m;
+    static const int2 around[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
+    const float own = differ_around(q, m);
+    float2 way = m;
+    float least = own;
+    const int2 g = int2(floor(q / to_out));
+    for (uint c = 0; c < 33u; ++c) {
+        // (Of what is around at this time: where the newer frame has it, it is elsewhere.)
+        float2 to = 0.0;
+        if (c > 0u) {
+            static const float rings[4] = { 16.0, 36.0, 64.0, 110.0 };
+            const int2 there = g + int2(float2(around[(c - 1u) & 7u]) * rings[(c - 1u) >> 3] / to_out);
+            const uint v = seen(counts, there);
+            // (What stands before goes no way of what is behind it.)
+            to = v != 0u && (v >> 20) + 6u >= (s.v >> 20) ? motion_of(v, there) : m;
+        }
+        const float2 apart = to - m;
+        [branch] if (dot(apart, apart) > 4.0) {
+            const float d = differ_around(q, to) + 0.001;
+            if (d < least) { least = d; way = to; }
+        }
+    }
+    return float3(way, smoothstep(0.06, 0.03, least) * smoothstep(0.35, 0.65, 1.0 - least / max(own, 1e-4)) * smoothstep(0.02, 0.05, own));
+}
+[numthreads(8, 8, 1)] void between(uint3 id : SV_DispatchThreadID) {
+    lens_now = asfloat(lights.Load3(0u));
+    if (id.x >= osz.x || id.y >= osz.y)
+        return;
+    const float2 q = float2(id.xy) + 0.5;
+    const float part = (t - times.x) / (times.y - times.x);
+    [branch] if (lights.Load(GUESSES) > max(GUESSED_LEAST, GUESSED * blocks().x * blocks().y / 10000u)) {
+        dst[id.xy] = float4(titleB.Load(int3(id.xy, 0)).rgb, 1.0);
+        return;
+    }
+    const bool middle_first = (flags & F_FROM_OLDER) == 0u;
+
+    const Seen s = point_at(q);
+    float2 a = in_first(q, s.m), b = in_second(q, s.m);
+    float2 has = shares(q, s, true);
+    bool gone = false, picked = false;
+    float3 filled = 0.0;
+    float filled_by = 0.0;
+    if (has.x + has.y <= 0.0)
+        // (Beside an edge in both: from whichever has it at all.)
+        has = shares(q, s, false);
+    float apart = has.x > 0.0 && has.y > 0.0 ? most(abs(lit_at(titleB, a, q) - lit_at(src, b, q))) : 0.0;
+    // What goes out of the picture leaves such a hole too, with nothing behind it to be seen: it is there still, and the
+    // earlier source has it.
+    [branch] if (has.x + has.y <= 0.0 && s.hole && s.v != 0u && !inside(q - s.front_m * (1.0 - t))) {
+        const float2 from = in_first(q, s.front_m);
+        const uint key = s.front >> 20;
+        bool there = inside(from);
+        [branch] if ((flags & F_FROM_OLDER) != 0u) {
+            const float2 size = float2(dsz & 0xffffu, dsz >> 16);
+            for (int k = 0; k < 5; ++k) {
+                const float2 by = k == 4 ? 0.0 : float2(k & 1 ? 4.0 : -4.0, k & 2 ? 4.0 : -4.0);
+                const uint was = key_of(nearness(clamp(int2(from * size / float2(osz) + jitter_a + by), 0, int2(size) - 1)));
+                there = there && was + 30u >= key && was <= key + 8u;
+            }
+        } else {
+            // (Of the same surface; nor anything that stands before it, there or a few cells beside.)
+            for (int k = 0; k < 5; ++k) {
+                const int2 by = k == 4 ? int2(0, 0) : int2(k & 1 ? 4 : -4, k & 2 ? 4 : -4);
+                const uint v = seen(half_grid, int2(floor(from / to_out)) + by);
+                there = there && (v == 0u || ((v >> 20) + 30u >= key && (v >> 20) <= key + 8u));
+            }
+        }
+        if (there) {
+            a = from;
+            has = float2(1.0, 0.0);
+            apart = 0.0;
+            gone = true;
+        }
+    }
+    [branch] if (has.x + has.y <= 0.0 && s.v != 0u) {
+        // Neither shows it: the closest of what is around that one of them does show, by its depth. (Anything read here
+        // would be a piece of what stands before it.)
+        static const int2 ways[8] = { int2(1, 0), int2(-1, 0), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1), int2(0, 1), int2(0, -1) };
+        // (From each side by how near it is, so that no side's end is seen as a line.)
+        for (uint k = 0; k < 8u; ++k)
+            for (int r = 2; r <= 90; r += max(2, r / 3)) {
+                const float2 by = float2(ways[k] * r) * to_out, there = shares(q + by, s, true);
+                if (there.x + there.y > 0.0) {
+                    // (A little past the edge, off what is smeared over it.)
+                    const float2 off = by + float2(ways[k]) * 6.0, more = shares(q + off, s, false);
+                    const bool past = more.x + more.y > 0.0;
+                    const float2 to = past ? off : by, w = past ? more : there;
+                    const float near = 1.0 / float(r * r);
+                    filled += near * (w.x > w.y ? sampled(titleB, a + to).rgb * gain(a + to, q) : sampled(src, b + to).rgb * gain(b + to, q));
+                    filled_by += near;
+                    break;
+                }
+            }
+    }
+    [branch] if (has.x > 0.0 && has.y > 0.0 && apart > 0.015 && !s.hole && s.v != 0u) {
+        const bool x = smear_reaches((flags & F_FROM_OLDER) != 0u ? 0u : 1u, a, s.m);
+        const bool y = smear_reaches((flags & F_TO_NEWER) != 0u ? 2u : 1u, b, s.m);
+        if (x != y) {
+            has *= x ? float2(0.0, 1.0) : float2(1.0, 0.0);
+            apart = 0.0;
+            picked = true;
+        }
+    }
+    // Of two that differ, not the one it is smeared in; and what only a smeared one shows, some pixels off the smear.
+    float2 a_off = 0.0, b_off = 0.0;
+    [branch] if (!gone && !picked && s.v != 0u && (apart > 0.02 || (has.x > 0.0) != (has.y > 0.0))) {
+        const uint key = s.v >> 20;
+        [branch] if (has.x > 0.0) {
+            [branch] if ((flags & F_FROM_OLDER) != 0u)
+                a_off = smeared_older(a, q, s);
+            else
+                a_off = smeared_middle(a, s.m, key);
+        }
+        [branch] if (has.y > 0.0) {
+            [branch] if ((flags & F_TO_NEWER) != 0u)
+                b_off = smeared_newer(b, s.m, nearness_of(s.v));
+            else
+                b_off = smeared_middle(b, s.m, key);
+        }
+        const bool x = any(a_off != 0.0), y = any(b_off != 0.0);
+        if (has.x > 0.0 && has.y > 0.0 && x != y) {
+            has *= x ? float2(0.0, 1.0) : float2(1.0, 0.0);
+            apart = 0.0;
+        }
+    }
+    float3 c;
+    // Nothing to go by: what FSR's own picture has at this place, as with it alone, unless something that stands before is
+    // there in it; then the ground around.
+    bool plain = false;
+    [branch] if (has.x + has.y <= 0.0 && s.v != 0u) {
+        const int2 g = int2(floor(q / to_out));
+        // (Not the ground that goes out at the bottom, under a car the camera follows: FSR's own has the car's end there again.)
+        plain = filled_by <= 0.0 || q.y - s.m.y * (1.0 - t) < float(osz.y);
+        for (int k = 0; k < 5; ++k) {
+            const uint v = seen(half_grid, g + (k == 4 ? int2(0, 0) : int2(k & 1 ? 3 : -3, k & 2 ? 3 : -3)));
+            plain = plain && (v >> 20) <= (s.v >> 20) + 24u;
+        }
+    }
+    if (plain)
+        c = (middle_first ? sampled(titleB, q) : sampled(src, q)).rgb;
+    else if (filled_by > 0.0)
+        c = filled / filled_by;
+    else if (has.x + has.y <= 0.0)
+        // Neither has it: the middle picture as it is.
+        c = middle_first ? sharp(titleB, q) : sharp(src, q);
+    else {
+        float2 w = has * float2(1.0 - part, part);
+        if (has.x > 0.0 && has.y > 0.0)
+            // Both have it and differ: the middle picture alone.
+            w = lerp(w, middle_first ? float2(has.x, 0.0) : float2(0.0, has.y), smoothstep(0.02, 0.06, apart));
+        c = 0.0;
+        if (w.x > 0.0) {
+            float3 one = sharp(titleB, a);
+            [branch] if (any(a_off != 0.0))
+                one = off_smear(titleB, a, a_off, one);
+            c += w.x * gain(a, q) * one;
+        }
+        if (w.y > 0.0) {
+            float3 one = sharp(src, b);
+            [branch] if (any(b_off != 0.0))
+                one = off_smear(src, b, b_off, one);
+            c += w.y * gain(b, q) * one;
+        }
+        c /= w.x + w.y;
+    }
+
+    float3 other = 0.0;
+    [branch] if (has.x > 0.0 && has.y > 0.0 && apart > 0.015 && s.v != 0u && (!s.hole || (s.front >> 20) > (s.v >> 20) + 6u))
+        other = other_way(q, s);
+    // The light's way, from the four blocks around.
+    const float2 at = q / float(BLOCK) - 0.5;
+    const int2 g = int2(floor(at));
+    const float2 f = at - float2(g);
+    float won = 0.0;
+    float3 lit = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        const uint2 n = blocks(), i = uint2(clamp(g + int2(k & 1, k >> 1), 0, int2(n) - 1));
+        const uint2 v = lights.Load2(LIGHTS_AT + 8u * ((i.y + n.y) * n.x + i.x));
+        const float share = asfloat(v.y) * (k & 1 ? f.x : 1.0 - f.x) * (k >> 1 ? f.y : 1.0 - f.y);
+        if (share <= 0.0)
+            continue;
+        const float2 way = float2(f16tof32(v.x), f16tof32(v.x >> 16)), one = in_first(q, way), two = in_second(q, way);
+        const float3 first = lit_at(titleB, one, q), second = lit_at(src, two, q);
+        float2 w = max(float2(inward(one) * (1.0 - part), inward(two) * part), 1e-4);
+        // (Where the two do not agree along it either, the middle picture alone here too.)
+        w = lerp(w, middle_first ? float2(1.0, 1e-4) : float2(1e-4, 1.0), smoothstep(0.03, 0.08, most(abs(first - second))));
+        lit += share * (first * w.x + second * w.y) / (w.x + w.y);
+        won += share;
+    }
+    if (won > 0.0)
+        c = lerp(c, lit / won, won);
+    [branch] if (other.z > 0.0) {
+        const float2 one = in_first(q, other.xy), two = in_second(q, other.xy);
+        c = lerp(c, lerp(lit_at(titleB, one, q), lit_at(src, two, q), part), other.z * (1.0 - won));
+    }
+    dst[id.xy] = float4(c, 1.0);
+}
+
 [numthreads(8, 8, 1)] void probe(uint3 id : SV_DispatchThreadID) {
     if (id.x >= 64u || id.y >= 36u)
         return;
@@ -1066,7 +1921,14 @@ float4 sampled(Texture2D<float4> tex, float2 q) { return tex.SampleLevel(lin, q 
 }
 "#;
 
-/// The passes' root constants (16).
+/// [`SOURCE`]'s flags of the same names.
+const F_FROM_OLDER: u32 = 2;
+const F_NEAR_IS_ONE: u32 = 4;
+const F_TO_NEWER: u32 = 8;
+const BLOCK: u32 = 16;
+const CONSTANTS: usize = 36;
+
+/// The passes' root constants (those after the fourteenth are `between`'s and its grids').
 #[allow(clippy::too_many_arguments)]
 fn constants(
     size: [u32; 2],
@@ -1078,14 +1940,15 @@ fn constants(
     at: u32,
     ui_min: f32,
     differs_min: f32,
-) -> [u32; 16] {
+) -> [u32; CONSTANTS] {
     let vsz = [vsz[0].max(1), vsz[1].max(1)];
     let vscale = vscale.map(|v| if v == 0.0 { 1.0 } else { v });
     let to_out = [
         size[0] as f32 / vsz[0] as f32,
         size[1] as f32 / vsz[1] as f32,
     ];
-    [
+    let mut c = [0; CONSTANTS];
+    c[..14].copy_from_slice(&[
         size[0],
         size[1],
         vsz[0],
@@ -1100,9 +1963,8 @@ fn constants(
         at,
         ui_min.to_bits(),
         differs_min.to_bits(),
-        0,
-        0,
-    ]
+    ]);
+    c
 }
 
 /// A format a shader can read a texture of `format` in (typeless to its float
@@ -1130,6 +1992,31 @@ fn typed(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
+/// What was written into `buffer` is there for what follows.
+fn written(buffer: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                // SAFETY: a borrowed pointer; the barrier never releases it.
+                pResource: unsafe { std::mem::transmute_copy(buffer) },
+            }),
+        },
+    }
+}
+
+/// The format a shader reads the depth of a texture of `format` in.
+fn depth_view(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    Some(match format {
+        DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => DXGI_FORMAT_R32_FLOAT,
+        DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R16_UNORM => DXGI_FORMAT_R16_UNORM,
+        DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS => DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_R24_UNORM_X8_TYPELESS => DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+        _ => return None,
+    })
+}
+
 fn format_of(texture: &ID3D12Resource) -> DXGI_FORMAT {
     // SAFETY: a live resource.
     unsafe { texture.GetDesc() }.Format
@@ -1141,11 +2028,11 @@ fn dims(texture: &ID3D12Resource) -> [u32; 2] {
     [u32::try_from(desc.Width).unwrap_or(u32::MAX), desc.Height]
 }
 
-/// Sets of views a pass uses (four textures, one target), in a ring: a set
+/// Sets of views a pass uses (five textures, one target), in a ring: a set
 /// lasts until its list has run (at most a few passes a frame), and is
 /// written again only once the fence says so ([`Gpu::views`], audit B/C 10).
 const SETS: u32 = 64;
-const PER_SET: u32 = 5;
+const PER_SET: u32 = 6;
 /// The most passes one frame records (two checks and three warps): the ring
 /// never comes round within one frame, whose list has not run yet.
 const MOST_PASSES: u32 = 8;
@@ -1179,6 +2066,16 @@ fn reuse(last: u64, completed: u64, this: u64) -> Reuse {
 struct Gpu {
     root: ID3D12RootSignature,
     warp: ID3D12PipelineState,
+    between: ID3D12PipelineState,
+    light: ID3D12PipelineState,
+    calm: ID3D12PipelineState,
+    lens: ID3D12PipelineState,
+    lens_solve: ID3D12PipelineState,
+    wipe: ID3D12PipelineState,
+    splat: ID3D12PipelineState,
+    /// The buffers made for [`Gpu::grid`], with their sizes: a smaller one may still
+    /// be on the card, and a new size is rare, so none is let go.
+    grids: [Mutex<Vec<(u64, ID3D12Resource)>>; 3],
     probe: ID3D12PipelineState,
     heap: ID3D12DescriptorHeap,
     cpu: usize,
@@ -1226,7 +2123,7 @@ impl Gpu {
         let ranges = [
             D3D12_DESCRIPTOR_RANGE {
                 RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                NumDescriptors: 4,
+                NumDescriptors: 5,
                 BaseShaderRegister: 0,
                 RegisterSpace: 0,
                 OffsetInDescriptorsFromTableStart: 0,
@@ -1236,7 +2133,7 @@ impl Gpu {
                 NumDescriptors: 1,
                 BaseShaderRegister: 0,
                 RegisterSpace: 0,
-                OffsetInDescriptorsFromTableStart: 4,
+                OffsetInDescriptorsFromTableStart: 5,
             },
         ];
         let params = [
@@ -1256,7 +2153,7 @@ impl Gpu {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 16,
+                        Num32BitValues: CONSTANTS as u32,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
@@ -1266,6 +2163,26 @@ impl Gpu {
                 Anonymous: D3D12_ROOT_PARAMETER_0 {
                     Descriptor: D3D12_ROOT_DESCRIPTOR {
                         ShaderRegister: 1,
+                        RegisterSpace: 0,
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR {
+                        ShaderRegister: 2,
+                        RegisterSpace: 0,
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR {
+                        ShaderRegister: 3,
                         RegisterSpace: 0,
                     },
                 },
@@ -1291,8 +2208,20 @@ impl Gpu {
             pStaticSamplers: &sampler,
             Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
         };
-        let warp_code = crate::host::compile(SOURCE, s!("warp"), s!("cs_5_1"))?;
-        let probe_code = crate::host::compile(SOURCE, s!("probe"), s!("cs_5_1"))?;
+        #[cfg(not(test))]
+        let source = SOURCE;
+        // (A test may try another source.)
+        #[cfg(test)]
+        let source = std::env::var("FG_SHADER").map_or_else(|_| SOURCE.to_owned(), |path| std::fs::read_to_string(path).unwrap());
+        let warp_code = crate::host::compile(source.as_ref(), s!("warp"), s!("cs_5_1"))?;
+        let between_code = crate::host::compile(source.as_ref(), s!("between"), s!("cs_5_1"))?;
+        let light_code = crate::host::compile(source.as_ref(), s!("light"), s!("cs_5_1"))?;
+        let calm_code = crate::host::compile(source.as_ref(), s!("calm"), s!("cs_5_1"))?;
+        let lens_code = crate::host::compile(source.as_ref(), s!("lens"), s!("cs_5_1"))?;
+        let lens_solve_code = crate::host::compile(source.as_ref(), s!("lens_solve"), s!("cs_5_1"))?;
+        let wipe_code = crate::host::compile(source.as_ref(), s!("wipe"), s!("cs_5_1"))?;
+        let splat_code = crate::host::compile(source.as_ref(), s!("splat"), s!("cs_5_1"))?;
+        let probe_code = crate::host::compile(source.as_ref(), s!("probe"), s!("cs_5_1"))?;
         let frequency = host
             .queue_clock(crate::queues::GRAPHICS)
             .map_or(0, |(_, f)| f);
@@ -1340,6 +2269,13 @@ impl Gpu {
                 })
             };
             let warp = pso(&warp_code)?;
+            let between = pso(&between_code)?;
+            let light = pso(&light_code)?;
+            let calm = pso(&calm_code)?;
+            let lens = pso(&lens_code)?;
+            let lens_solve = pso(&lens_solve_code)?;
+            let wipe = pso(&wipe_code)?;
+            let splat = pso(&splat_code)?;
             let probe = pso(&probe_code)?;
             let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             let heap: ID3D12DescriptorHeap =
@@ -1407,6 +2343,14 @@ impl Gpu {
                 used: [const { AtomicU64::new(0) }; SETS as usize],
                 root,
                 warp,
+                between,
+                light,
+                calm,
+                lens,
+                lens_solve,
+                wipe,
+                splat,
+                grids: [const { Mutex::new(Vec::new()) }; 3],
                 probe,
                 queries: queries.ok_or_else(windows::core::Error::empty)?,
                 counts,
@@ -1418,13 +2362,44 @@ impl Gpu {
         }
     }
 
-    /// A set of views: `read` as t0..t3, `target` as u0; its table's address.
+    /// The buffer of one of [`SOURCE`]'s grids (the third: `light`'s blocks) for motion vectors of `size`: a dword a texel.
+    fn grid(&self, host: &crate::host::Host, which: usize, size: [u32; 2]) -> Option<ID3D12Resource> {
+        let bytes = 4 * u64::from(size[0]) * u64::from(size[1]);
+        let mut grids = self.grids[which].lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, grid)) = grids.iter().find(|(has, _)| *has >= bytes) {
+            return Some(grid.clone());
+        }
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: bytes.max(4),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: a plain creation.
+        unsafe {
+            host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made)
+        }
+        .ok()?;
+        let made = made?;
+        crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, &made);
+        grids.push((bytes, made.clone()));
+        Some(made)
+    }
+
+    /// A set of views: `read` as t0..t4, `target` as u0; its table's address.
     /// For the frame signalling `value` on `fence`: a set whose last frame is
     /// still on the card is waited for before it is written (audit B/C 10).
     fn views(
         &self,
         host: &crate::host::Host,
-        read: [&ID3D12Resource; 4],
+        read: [&ID3D12Resource; 5],
         target: &ID3D12Resource,
         value: u64,
         fence: Option<&ID3D12Fence>,
@@ -1453,7 +2428,8 @@ impl Gpu {
         }
         let at = |k: u32| (set * PER_SET + k) * self.step;
         for (k, texture) in read.iter().enumerate() {
-            let format = typed(format_of(texture)).unwrap_or_else(|| format_of(texture));
+            let format = format_of(texture);
+            let format = typed(format).or_else(|| depth_view(format)).unwrap_or(format);
             let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
                 Format: format,
                 ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -1487,7 +2463,7 @@ impl Gpu {
             },
         };
         let cpu = D3D12_CPU_DESCRIPTOR_HANDLE {
-            ptr: self.cpu + at(4) as usize,
+            ptr: self.cpu + at(5) as usize,
         };
         // SAFETY: as above; a texture made with unordered access.
         unsafe {
@@ -1601,7 +2577,10 @@ mod tests {
         assert_eq!(four.shown, [(1, 4, 0), (2, 4, 1), (3, 4, 2)]);
         for e in three.extras.iter().chain(&four.extras) {
             assert!((e.t - e.s).abs() <= 0.34, "{e:?}");
+            // FSR's middle picture is not read where it is written over.
+            assert!(e.middle.is_none_or(|k| k != e.to), "{e:?}");
         }
+        assert!(four.extras.iter().all(|e| e.middle == Some(four.fsr_slot)));
         assert_eq!(plan_for(3, Mode::Own { ready: false }).shown, [(1, 2, 1)]);
         assert_eq!(plan_for(1, Mode::Own { ready: true }), Plan::standard());
     }
@@ -1668,6 +2647,9 @@ mod tests {
     fn should_compile_the_warp_and_check_passes() {
         use windows::core::s;
         crate::host::compile(SOURCE, s!("warp"), s!("cs_5_1")).expect("warp compiles");
+        for (name, entry) in [("between", s!("between")), ("light", s!("light")), ("calm", s!("calm")), ("lens", s!("lens")), ("lens_solve", s!("lens_solve")), ("wipe", s!("wipe")), ("splat", s!("splat"))] {
+            crate::host::compile(SOURCE, entry, s!("cs_5_1")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
         crate::host::compile(SOURCE, s!("probe"), s!("cs_5_1")).expect("check compiles");
     }
 
@@ -1696,5 +2678,429 @@ mod tests {
         assert_eq!(f32::from_bits(c[4]), 1.0);
         assert!((f32::from_bits(c[6]) - 2560.0 / 1712.0).abs() < 1e-6);
         assert_eq!((c[10], c[11]), (1, 8));
+    }
+
+    /// The scene of the test below at time `t`: a finely textured ground going right, a box in front
+    /// of it going left, two legs of a runner passing each other and, on the ground, a soft shadow going its own way,
+    /// which the motion vectors do not know of; its colour, and the way across and the depth of what is seen.
+    fn scene(x: usize, y: usize, t: f32) -> ([u8; 4], (f32, f32)) {
+        let at = |xf: f32, yf: f32| {
+            let left = 340.3 - 35.6 * t;
+            let boxed = xf >= left && xf < left + 90.0 && (120.0..230.0).contains(&yf);
+            // (Across, width, way and depth of each leg, the near one first.)
+            let leg = [(506.0, 15.0, 26.0, 0.12), (534.0, 13.0, -24.0, 0.11)]
+                .into_iter()
+                .find(|(at, wide, way, _)| (at + way * t..at + way * t + wide).contains(&xf) && (110.0..240.0).contains(&yf));
+            let u = if let Some((at, _, way, _)) = leg { xf - at - way * t } else if boxed { xf - left } else { xf - 27.4 * t };
+            let wave = |a: f32, b: f32, c: f32| ((u * a + yf * b + c).sin() * 0.5 + 0.5) * 110.0;
+            let mut c = if let Some((_, wide, ..)) = leg {
+                [150.0 + 60.0 * (u / wide * 3.0).sin(), 100.0 + wave(0.0, 0.21, wide) * 0.4, 80.0]
+            } else if boxed {
+                [230.0 - wave(0.41, 0.05, 0.0) * 0.5, 40.0 + wave(1.13, 0.17, 1.0) * 0.4, 30.0]
+            } else {
+                [20.0 + wave(0.31, 0.47, 2.0) * 0.6, 60.0 + wave(1.27, -0.39, 0.5), 110.0 + wave(0.75, 0.93, 3.0)]
+            };
+            if !boxed && leg.is_none() {
+                let edge = |v: f32| (v / 6.0).clamp(0.0, 1.0);
+                let from = 130.0 + 9.0 * t;
+                let dark = edge(xf - from) * edge(from + 70.0 - xf) * edge(yf - 250.0) * edge(330.0 - yf);
+                c = c.map(|c| c * (1.0 - 0.5 * dark));
+            }
+            (c, leg.map_or(if boxed { (-35.6, 0.2) } else { (27.4, 0.01) }, |(_, _, way, depth)| (way, depth)))
+        };
+        // (Four points a pixel, as an antialiased picture has.)
+        let mut sum = [0.0; 3];
+        for (dx, dy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+            let (c, _) = at(x as f32 + dx, y as f32 + dy);
+            (0..3).for_each(|k| sum[k] += c[k] / 4.0);
+        }
+        (sum.map(|c| c.round() as u8).iter().copied().chain([255]).collect::<Vec<_>>().try_into().unwrap(), at(x as f32 + 0.5, y as f32 + 0.5).1)
+    }
+
+    // The 4x frame's two pictures of ours against the true ones, by the old way (one source) and between two.
+    #[test]
+    #[ignore = "requires a D3D12 adapter"]
+    fn should_make_pictures_nearer_the_truth_between_two_than_from_one() {
+        const W: usize = 640;
+        const H: usize = 360;
+        let host = crate::host::host().expect("a D3D12 device");
+        let gpu = Gpu::get().expect("our passes");
+        let npsr = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let rest = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        let desc = |format| D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: W as u64,
+            Height: H as u32,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let pitch = (W * 4).next_multiple_of(256);
+        let buffer = |heap, state| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: (pitch * H) as u64,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: a plain creation.
+            unsafe {
+                host.device.CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: heap, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made,
+                )
+            }
+            .unwrap();
+            made.unwrap()
+        };
+        let texture = |format| crate::dlssfg::texture(&desc(format), D3D12_RESOURCE_STATE_COPY_DEST).unwrap();
+        let place = |buffer: &ID3D12Resource, format| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: the location borrows the buffer for the call it is used in.
+            pResource: unsafe { std::mem::transmute_copy(buffer) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                        Format: format, Width: W as u32, Height: H as u32, Depth: 1, RowPitch: pitch as u32,
+                    },
+                },
+            },
+        };
+        let whole = |texture: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: as above.
+            pResource: unsafe { std::mem::transmute_copy(texture) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let (rgba, rg) = (DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16_SNORM);
+        let picture = |t: f32| -> Vec<u8> {
+            (0..H).flat_map(|y| (0..W).flat_map(move |x| scene(x, y, t).0)).collect()
+        };
+        // From the newer frame to the older, of 64 pixels (the vectors' scale below).
+        let vectors: Vec<u8> = (0..H)
+            .flat_map(|y| {
+                (0..W).flat_map(move |x| {
+                    let m = -scene(x, y, 1.0).1.0;
+                    let [a, b] = ((m / 64.0 * 32767.0) as i16).to_le_bytes();
+                    [a, b, 0, 0]
+                })
+            })
+            .collect();
+        // SAFETY: a queue, lists and buffers of the test's own, waited for before anything is let go.
+        unsafe {
+            let queue: ID3D12CommandQueue = host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
+            let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            let sent = std::cell::Cell::new(0u64);
+            let run = |record: &dyn Fn(&ID3D12GraphicsCommandList)| {
+                let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                let list: ID3D12GraphicsCommandList =
+                    host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                record(&list);
+                list.Close().unwrap();
+                queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).unwrap())]);
+                sent.set(sent.get() + 1);
+                queue.Signal(&fence, sent.get()).unwrap();
+                fence.SetEventOnCompletion(sent.get(), windows::Win32::Foundation::HANDLE::default()).unwrap();
+                host.device.GetDeviceRemovedReason().unwrap();
+            };
+            let filled = |bytes: &[u8], format, state| {
+                let up = buffer(D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                let mut at = std::ptr::null_mut();
+                up.Map(0, None, Some(&mut at)).unwrap();
+                for y in 0..H {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr().add(y * W * 4), at.cast::<u8>().add(y * pitch), W * 4);
+                }
+                up.Unmap(0, None);
+                let to = texture(format);
+                run(&|list| {
+                    list.CopyTextureRegion(&whole(&to), 0, 0, 0, &place(&up, format), None);
+                    list.ResourceBarrier(&[transition(&to, D3D12_RESOURCE_STATE_COPY_DEST, state)]);
+                });
+                to
+            };
+            let kept = filled(&picture(1.0), rgba, npsr);
+            let earlier = filled(&picture(0.0), rgba, rest);
+            let vectors = filled(&vectors, rg, npsr);
+            let depths = |t: f32| -> Vec<u8> {
+                (0..H).flat_map(|y| (0..W).flat_map(move |x| scene(x, y, t).1.1.to_le_bytes())).collect()
+            };
+            let depth = filled(&depths(1.0), DXGI_FORMAT_R32_FLOAT, npsr);
+            let depth_before = filled(&depths(0.0), DXGI_FORMAT_R32_FLOAT, npsr);
+            let generated: Vec<_> = (0..3).map(|_| filled(&picture(0.5), rgba, rest)).collect();
+            // The mean error over the picture, near the box (what it hides and uncovers), at the shadow and at the legs.
+            let error = |texture: &ID3D12Resource, t: f32| -> [f64; 4] {
+                let back = buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+                run(&|list| list.CopyTextureRegion(&place(&back, rgba), 0, 0, 0, &whole(texture), None));
+                let mut at = std::ptr::null_mut();
+                back.Map(0, None, Some(&mut at)).unwrap();
+                let (mut sum, mut n) = ([0f64; 4], [0f64; 4]);
+                for y in 8..H - 8 {
+                    for x in 48..W - 48 {
+                        let truth = scene(x, y, t).0;
+                        let got = std::slice::from_raw_parts(at.cast::<u8>().add(y * pitch + x * 4), 3);
+                        let d: f64 = (0..3).map(|c| f64::from(got[c].abs_diff(truth[c]))).sum::<f64>() / 3.0;
+                        let near = (290..445).contains(&x) && (112..238).contains(&y);
+                        let shadow = (125..215).contains(&x) && (248..332).contains(&y);
+                        let legs = (500..555).contains(&x) && (105..245).contains(&y);
+                        for (k, counts) in [true, near, shadow, legs].into_iter().enumerate() {
+                            if counts {
+                                sum[k] += d;
+                                n[k] += 1.0;
+                            }
+                        }
+                    }
+                }
+                back.Unmap(0, None);
+                [0, 1, 2, 3].map(|k| sum[k] / n[k])
+            };
+            let make = |two: bool, middle: f32| {
+                run(&|list| {
+                    list.ResourceBarrier(&[transition(&generated[1], rest, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                });
+                let other = filled(&picture(middle), rgba, rest);
+                run(&|list| {
+                    list.CopyResource(&generated[1], &other);
+                    list.ResourceBarrier(&[transition(&generated[1], D3D12_RESOURCE_STATE_COPY_DEST, rest)]);
+                });
+                let plan = plan_for(3, Mode::Own { ready: true });
+                let frame = Frame { plan, slot: None, value: 0, gpu: Some(gpu), fence: None };
+                run(&|list| {
+                    frame.after_generate(host, list, &Inputs {
+                        kept: &kept,
+                        earlier: two.then_some(&earlier),
+                        generated: &generated,
+                        rest,
+                        hudless: None,
+                        vectors: &vectors,
+                        vectors_size: [W as u32, H as u32],
+                        vectors_scale: [64.0, 64.0],
+                        depth: Some((&depth, [W as u32, H as u32], true)),
+                        depth_before: Some(&depth_before),
+                        jitter: [[0.0; 2]; 2],
+                        back: None,
+                    });
+                });
+                [error(&generated[0], 0.25), error(&generated[2], 0.75)]
+            };
+            let one = make(false, 0.5);
+            let two = make(true, 0.5);
+            println!("mean error of 255 [picture, near the box, at the shadow, at the legs] at 1/4 and 3/4:");
+            println!("from one {one:.2?}\nbetween two {two:.2?}");
+            for k in 0..2 {
+                // (The shadow is where the middle picture has it, a few pixels off, and never twice.)
+                // (The last: the scene's hard outlines a texel out, for the title's smooth ones to come whole.)
+                assert!(two[k][0] < 1.0 && two[k][1] < 1.6 && two[k][2] < 5.6 && two[k][3] < 4.0, "{two:?}");
+            }
+        }
+    }
+
+    // What a 4x frame's passes cost at the size played. Prints only.
+    #[test]
+    #[ignore = "a measurement: requires an idle D3D12 adapter"]
+    fn measure_our_passes_at_1440p() {
+        const FRAMES: u64 = 60;
+        let host = crate::host::host().expect("a D3D12 device");
+        let gpu = Gpu::get().expect("our passes");
+        let (npsr, rest) = (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        let made = |[w, h]: [u32; 2], format, state| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(w),
+                Height: h,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            crate::dlssfg::texture(&desc, state).unwrap()
+        };
+        let (out, render) = ([2560, 1440], [1968, 1104]);
+        let kept = made(out, DXGI_FORMAT_R8G8B8A8_UNORM, npsr);
+        let earlier = made(out, DXGI_FORMAT_R8G8B8A8_UNORM, rest);
+        let generated: Vec<_> = (0..3).map(|_| made(out, DXGI_FORMAT_R8G8B8A8_UNORM, rest)).collect();
+        let vectors = made(render, DXGI_FORMAT_R16G16_FLOAT, npsr);
+        let depth = made(render, DXGI_FORMAT_R32_FLOAT, npsr);
+        for by_depth in [false, true] {
+            // SAFETY: a queue and lists of the test's own, waited for before anything is let go.
+            unsafe {
+                let queue: ID3D12CommandQueue = host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
+                let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+                let lists: Vec<_> = (0..FRAMES)
+                    .map(|k| {
+                        let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                        let list: ID3D12GraphicsCommandList =
+                            host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                        // (Every frame's views are the same: a set written again while read holds what it held.)
+                        let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: None, value: k, gpu: Some(gpu), fence: None };
+                        frame.after_generate(host, &list, &Inputs {
+                            kept: &kept, earlier: Some(&earlier), generated: &generated, rest, hudless: None,
+                            vectors: &vectors, vectors_size: render, vectors_scale: [1.0, 1.0],
+                            depth: by_depth.then_some((&depth, render, true)),
+                            depth_before: Some(&depth),
+                            jitter: [[0.0; 2]; 2],
+                            back: Some([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]),
+                        });
+                        list.Close().unwrap();
+                        (allocator, Some(windows::core::Interface::cast::<ID3D12CommandList>(&list).unwrap()))
+                    })
+                    .collect();
+                let began = Instant::now();
+                for (_, list) in &lists {
+                    queue.ExecuteCommandLists(std::slice::from_ref(list));
+                }
+                queue.Signal(&fence, 1).unwrap();
+                fence.SetEventOnCompletion(1, windows::Win32::Foundation::HANDLE::default()).unwrap();
+                println!("by depth {by_depth}: {:.2} ms a frame", began.elapsed().as_secs_f64() * 1e3 / FRAMES as f64);
+                host.device.GetDeviceRemovedReason().unwrap();
+            }
+        }
+    }
+
+    // The pictures made again from frames kept of the title (`BOGDY_FG_KEEP`), for looking at: FG_FRAMES names the
+    // folder, FG_OUT where the pictures go (raw, as wide as they are).
+    #[test]
+    #[ignore = "requires a D3D12 adapter and frames kept of the title"]
+    fn make_again_the_pictures_of_kept_frames() {
+        let (Ok(from), Ok(out)) = (std::env::var("FG_FRAMES"), std::env::var("FG_OUT")) else { return };
+        let host = crate::host::host().expect("a D3D12 device");
+        let gpu = Gpu::get().expect("our passes");
+        let (npsr, rest) = (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        let mut texts: Vec<_> = std::fs::read_dir(from).unwrap().flatten().map(|e| e.path()).collect();
+        texts.retain(|p| p.extension().is_some_and(|e| e == "txt"));
+        for path in texts {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let bytes = std::fs::read(path.with_extension("bin")).unwrap();
+            let after = |name: &str| text.lines().next().unwrap().split(&format!("{name} ")).nth(1).unwrap();
+            let numbers = |name: &str, n: usize| -> Vec<f64> {
+                let found = after(name).split(|c: char| !(c.is_ascii_digit() || "+-.e".contains(c))).filter_map(|w| w.parse().ok());
+                found.take(n).collect()
+            };
+            let pair = |name| <[f64; 2]>::try_from(numbers(name, 2)).unwrap();
+            let view = |name| {
+                let n = numbers(name, 16);
+                std::array::from_fn(|r| std::array::from_fn(|c| n[r * 4 + c]))
+            };
+            let render = pair("render").map(|v| v as u32);
+            // SAFETY: a queue, lists and buffers of the test's own, waited for before anything is let go.
+            unsafe {
+                let queue: ID3D12CommandQueue = host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
+                let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+                let sent = std::cell::Cell::new(0u64);
+                let run = |record: &dyn Fn(&ID3D12GraphicsCommandList)| {
+                    let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                    let list: ID3D12GraphicsCommandList =
+                        host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                    record(&list);
+                    list.Close().unwrap();
+                    queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).unwrap())]);
+                    sent.set(sent.get() + 1);
+                    queue.Signal(&fence, sent.get()).unwrap();
+                    fence.SetEventOnCompletion(sent.get(), windows::Win32::Foundation::HANDLE::default()).unwrap();
+                    host.device.GetDeviceRemovedReason().unwrap();
+                };
+                let buffer = |heap, bytes: usize, state| {
+                    let desc = D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, Width: bytes as u64, Height: 1, DepthOrArraySize: 1, MipLevels: 1,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ..Default::default()
+                    };
+                    let heap = D3D12_HEAP_PROPERTIES { Type: heap, ..Default::default() };
+                    let mut made: Option<ID3D12Resource> = None;
+                    host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made).unwrap();
+                    let made = made.unwrap();
+                    let mut at = std::ptr::null_mut();
+                    made.Map(0, None, Some(&mut at)).unwrap();
+                    (made, at.cast::<u8>())
+                };
+                let place = |buffer: &ID3D12Resource, offset, format, w, h, pitch| D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(buffer),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                            Offset: offset,
+                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: w, Height: h, Depth: 1, RowPitch: pitch },
+                        },
+                    },
+                };
+                let whole = |texture: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(texture),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                let (up, at) = buffer(D3D12_HEAP_TYPE_UPLOAD, bytes.len(), D3D12_RESOURCE_STATE_GENERIC_READ);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len());
+                let mut size = [0; 2];
+                let mut texture = |name: &str, state| {
+                    let line = text.lines().find(|l| l.split(' ').next() == Some(name)).unwrap();
+                    let n: Vec<u32> = line.split(' ').skip(1).map(|w| w.parse().unwrap()).collect();
+                    let format = if n[4] == 39 { DXGI_FORMAT_R32_FLOAT } else { DXGI_FORMAT(n[4] as i32) };
+                    let desc = D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: u64::from(n[1]), Height: n[2], DepthOrArraySize: 1,
+                        MipLevels: 1, Format: format, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, ..Default::default()
+                    };
+                    let to = crate::dlssfg::texture(&desc, D3D12_RESOURCE_STATE_COPY_DEST).unwrap();
+                    run(&|list| {
+                        list.CopyTextureRegion(&whole(&to), 0, 0, 0, &place(&up, u64::from(n[0]), format, n[1], n[2], n[3]), None);
+                        list.ResourceBarrier(&[transition(&to, D3D12_RESOURCE_STATE_COPY_DEST, state)]);
+                    });
+                    if name == "newer" {
+                        size = [n[1], n[2]];
+                    }
+                    to
+                };
+                let (earlier, kept) = (texture("older", rest), texture("newer", npsr));
+                let (vectors, depth, depth_before) = (texture("vectors", npsr), texture("depth", npsr), texture("depth_before", npsr));
+                let generated = ["quarter", "half", "three_quarters"].map(|n| texture(n, rest));
+                let fov = numbers("fov", 1)[0];
+                let camera = |to_world| crate::dlssfg::View::for_test(to_world, fov, f64::from(size[0]) / f64::from(size[1]));
+                let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: None, value: 0, gpu: Some(gpu), fence: None };
+                let record = |frame: &Frame, list: &ID3D12GraphicsCommandList| {
+                    frame.after_generate(host, list, &Inputs {
+                        kept: &kept, earlier: Some(&earlier), generated: &generated, rest, hudless: None,
+                        vectors: &vectors,
+                        vectors_size: pair("vectors_size").map(|v| v as u32),
+                        vectors_scale: pair("vectors_scale").map(|v| v as f32),
+                        depth: Some((&depth, render, after("inverted").starts_with("true"))),
+                        depth_before: Some(&depth_before),
+                        jitter: [pair("jitter"), pair("jitter_before")].map(|j| j.map(|v| v as f32)),
+                        back: Some(camera(view("view")).back_to(&camera(view("view_before")), pair("planes"))),
+                    });
+                };
+                for _ in 0..4 {
+                    run(&|list| record(&frame, list));
+                }
+                // (What it costs on a real frame, the uploads and waits left out by many runs in one list, no more than the ring of views holds.)
+                let began = Instant::now();
+                run(&|list| {
+                    for _ in 0..7 {
+                        let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: None, value: 0, gpu: Some(gpu), fence: None };
+                        record(&frame, list);
+                    }
+                });
+                println!("{}: {:.2} ms a frame", path.file_stem().unwrap().to_string_lossy(), began.elapsed().as_secs_f64() * 1e3 / 7.0);
+                let pitch = (size[0] * 4).next_multiple_of(256);
+                for (name, made) in [("quarter", &generated[0]), ("three_quarters", &generated[2])] {
+                    let (back, at) = buffer(D3D12_HEAP_TYPE_READBACK, (pitch * size[1]) as usize, D3D12_RESOURCE_STATE_COPY_DEST);
+                    run(&|list| {
+                        let to = place(&back, 0, format_of(made), size[0], size[1], pitch);
+                        list.CopyTextureRegion(&to, 0, 0, 0, &whole(made), None);
+                    });
+                    let picture = std::slice::from_raw_parts(at, (pitch * size[1]) as usize);
+                    let file = format!("{}-{name}.raw", path.file_stem().unwrap().to_string_lossy());
+                    std::fs::write(std::path::Path::new(&out).join(file), picture).unwrap();
+                }
+            }
+        }
     }
 }

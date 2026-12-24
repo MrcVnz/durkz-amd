@@ -64,10 +64,13 @@ pub(crate) const HOLD_DEFAULT: u64 = 16;
 /// The most submissions the switch may ask for.
 const HOLD_MOST_SUBMISSIONS: u64 = 256;
 /// Entries past which the oldest go on V2.6's condition alone.
-pub(crate) const HOLD_MOST: usize = 4096;
+/// Durkz-AMD: 16384 (4096 before): heavy streaming retires tens of
+/// thousands at once, and every entry forced out loses the hold's margin.
+pub(crate) const HOLD_MOST: usize = 16384;
 /// Estimated bytes of card memory held past which the oldest go on V2.6's
-/// condition alone.
-pub(crate) const HOLD_MOST_BYTES: u64 = 128 << 20;
+/// condition alone, each object counted once ([`HoldQueue::push_keyed`]).
+/// Durkz-AMD: 512 MiB (128 before); memory pressure still lets all go.
+pub(crate) const HOLD_MOST_BYTES: u64 = 512 << 20;
 /// The age, in microseconds, past which an entry goes on V2.6's condition
 /// alone: submissions can stop (a load, a pause) while objects are retired.
 pub(crate) const HOLD_MOST_US: u64 = 500_000;
@@ -192,8 +195,11 @@ struct Held<T> {
     due: u64,
     /// When it was retired (`crate::host::now_us`).
     at: u64,
-    /// Its card memory, estimated (0: not known).
+    /// Its card memory, estimated (0: not known); for an entry with a key,
+    /// counted in [`HoldQueue::keys`] instead.
     bytes: u64,
+    /// The object's identity (0: none), so that its bytes count once.
+    key: usize,
     object: T,
 }
 
@@ -228,6 +234,12 @@ pub(crate) struct HoldStats {
 pub(crate) struct HoldQueue<T> {
     entries: VecDeque<Held<T>>,
     stats: HoldStats,
+    /// Durkz-AMD: entries held per object key and that object's bytes. The
+    /// same heap or buffer is retired once per reference, and counting each
+    /// kept the bound passed for good (run 8: 49197 entries, 933253 MB
+    /// estimated on a 16 GB card): nothing was ever let go as due, every
+    /// entry was forced out on V2.6's condition alone.
+    keys: std::collections::BTreeMap<usize, (u32, u64)>,
 }
 
 impl<T> HoldQueue<T> {
@@ -245,19 +257,37 @@ impl<T> HoldQueue<T> {
                 most_bytes: 0,
                 bytes: 0,
             },
+            keys: std::collections::BTreeMap::new(),
         }
     }
 
     /// `object` of `bytes` estimated, retired at `now` with `started`
     /// submissions started, waits for `hold` more than those.
     pub(crate) fn push(&mut self, started: u64, hold: u64, now: u64, bytes: u64, object: T) {
+        self.push_keyed(started, hold, now, bytes, 0, object);
+    }
+
+    /// [`HoldQueue::push`] of an object whose identity is `key` (0: none):
+    /// its bytes count once while any entry of that key waits.
+    pub(crate) fn push_keyed(&mut self, started: u64, hold: u64, now: u64, bytes: u64, key: usize, object: T) {
+        let counted = if key == 0 {
+            bytes
+        } else {
+            let (n, kept) = self.keys.entry(key).or_insert((0, 0));
+            *n += 1;
+            let add = bytes.saturating_sub(*kept);
+            *kept = (*kept).max(bytes);
+            add
+        };
         self.entries.push_back(Held {
             floor: started,
             due: started.saturating_add(hold),
             at: now,
-            bytes,
+            bytes: if key == 0 { bytes } else { 0 },
+            key,
             object,
         });
+        let bytes = counted;
         self.stats.held += 1;
         self.stats.waiting = self.entries.len() as u64;
         self.stats.most = self.stats.most.max(self.stats.waiting);
@@ -290,7 +320,17 @@ impl<T> HoldQueue<T> {
                 break;
             }
             if let Some(held) = self.entries.pop_front() {
-                self.stats.bytes = self.stats.bytes.saturating_sub(held.bytes);
+                let mut gone = held.bytes;
+                if held.key != 0
+                    && let Some((n, kept)) = self.keys.get_mut(&held.key)
+                {
+                    *n -= 1;
+                    if *n == 0 {
+                        gone = *kept;
+                        self.keys.remove(&held.key);
+                    }
+                }
+                self.stats.bytes = self.stats.bytes.saturating_sub(gone);
                 out.push(held.object);
             }
         }
@@ -331,9 +371,14 @@ impl<T> Hold<T> {
     /// may hold locks of its own. True if something should look at the queue
     /// soon: it was empty (nothing was looking), or it is past a bound.
     pub(crate) fn push(&self, started: u64, hold: u64, now: u64, bytes: u64, object: T) -> bool {
+        self.push_keyed(started, hold, now, bytes, 0, object)
+    }
+
+    /// [`Hold::push`] with the object's identity ([`HoldQueue::push_keyed`]).
+    pub(crate) fn push_keyed(&self, started: u64, hold: u64, now: u64, bytes: u64, key: usize, object: T) -> bool {
         let mut queue = self.queue();
         let was_empty = queue.is_empty();
-        queue.push(started, hold, now, bytes, object);
+        queue.push_keyed(started, hold, now, bytes, key, object);
         self.any.store(true, Relaxed);
         was_empty || queue.over()
     }
@@ -342,14 +387,14 @@ impl<T> Hold<T> {
     /// retired with `started` submissions started, under one lock: what the
     /// list fence lets go at a submission's start (`crate::host`). As
     /// [`Hold::push`]: drops nothing, true if something should look.
-    pub(crate) fn push_all(&self, started: u64, now: u64, objects: Vec<(u64, u64, T)>) -> bool {
+    pub(crate) fn push_all(&self, started: u64, now: u64, objects: Vec<(u64, u64, usize, T)>) -> bool {
         if objects.is_empty() {
             return false;
         }
         let mut queue = self.queue();
         let was_empty = queue.is_empty();
-        for (hold, bytes, object) in objects {
-            queue.push(started, hold, now, bytes, object);
+        for (hold, bytes, key, object) in objects {
+            queue.push_keyed(started, hold, now, bytes, key, object);
         }
         self.any.store(true, Relaxed);
         was_empty || queue.over()
@@ -912,6 +957,26 @@ mod tests {
         assert!(out.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(queue.stats().aged, HOLD_MOST as u64 + 4);
         assert_eq!(queue.stats().bytes, 0);
+    }
+
+    #[test]
+    fn should_count_an_object_retired_many_times_once_and_keep_holding_it() {
+        let mut queue = HoldQueue::new();
+        // The same heap retired once per reference: its bytes count once.
+        for n in 0..64u32 {
+            queue.push_keyed(2, HOLD_DEFAULT, 0, HOLD_MOST_BYTES / 2, 0x1000, Arc::new(n));
+        }
+        queue.push_keyed(2, HOLD_DEFAULT, 0, 4, 0x2000, Arc::new(64));
+        assert_eq!(queue.stats().bytes, HOLD_MOST_BYTES / 2 + 4);
+        // Not past a bound: young and not due, nothing is forced out.
+        assert!(taken(&mut queue, 2, 1).is_empty());
+        assert_eq!(queue.stats().forced, 0);
+        // Due: all go, and the bytes leave with the key's last entry.
+        let out = taken(&mut queue, 2 + HOLD_DEFAULT, 1);
+        assert_eq!(out.len(), 65);
+        assert_eq!(queue.stats().due, 65);
+        assert_eq!(queue.stats().bytes, 0);
+        assert!(queue.keys.is_empty());
     }
 
     #[test]

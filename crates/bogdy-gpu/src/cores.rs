@@ -1,6 +1,54 @@
 //! Optional AMD CPU-set placement. Title workers register when they start.
 //! The watcher leaves short-lived threads and title-managed affinities alone.
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+/// Durkz-AMD: `bogdy-submit-ahead`'s thread id (0: not started).
+static SUBMIT_THREAD: AtomicU32 = AtomicU32::new(0);
+
+/// Durkz-AMD, `BOGDY_CORE_THREADS_SUBMIT=1` (off by default, only with
+/// `BOGDY_CORE_THREADS=main`): `bogdy-submit-ahead` gets a second core of its
+/// own, kept free of the layer's other threads as the main thread's is.
+/// Off because the thread uses 9 to 13 ms of a 36 to 43 ms frame in the heavy
+/// city (RX 9070, Ryzen 7 5700X): the core stays mostly idle while the
+/// translators lose it, with 11 to 14 of 16 processors busy in the hitches.
+fn submit_core_wanted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        bogdy_core::switches::var("BOGDY_CORE_THREADS_SUBMIT")
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// Called by `bogdy-submit-ahead` as it starts: the watcher gives it its core.
+pub fn core_threads_submit() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    if !core_threads_main() || !submit_core_wanted() {
+        return;
+    }
+    // SAFETY: no arguments.
+    SUBMIT_THREAD.store(unsafe { GetCurrentThreadId() }, Relaxed);
+}
+
+/// The core for `bogdy-submit-ahead`: another of the fastest class with two
+/// processors, under the main core's L3 if one is, the last such.
+fn second_core(sets: &[Set], main: usize) -> Option<usize> {
+    let best = sets.iter().map(|s| s.class).max()?;
+    let mut cores: Vec<_> = sets.iter().filter(|s| s.group == 0 && s.class == best).map(|s| (s.llc, s.core)).collect();
+    cores.sort_unstable();
+    let logical = cores.len();
+    cores.dedup();
+    if cores.len() < 6 || logical == cores.len() {
+        return None;
+    }
+    let main_llc = cores.iter().find(|c| usize::from(c.1) == main)?.0;
+    cores
+        .iter()
+        .rev()
+        .find(|c| c.0 == main_llc && usize::from(c.1) != main)
+        .or_else(|| cores.iter().rev().find(|c| usize::from(c.1) != main))
+        .map(|c| usize::from(c.1))
+}
 
 /// One processor set of the system, as `GetSystemCpuSetInformation` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,9 +299,15 @@ pub fn core_threads_main_started() {
             "BOGDY_CORE_THREADS=busiest: the core moves to the busiest title thread after each window"
         );
     }
+    // Durkz-AMD: the submit thread's core, taken out of the others.
+    let submit: Vec<u32> = if submit_core_wanted() {
+        second_core(&sets, core).and_then(|c| split_core(&sets, c)).map(|(ids, _)| ids).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     if let Err(error) = std::thread::Builder::new()
         .name("bogdy-core-threads".into())
-        .spawn(move || watch(thread, own, others))
+        .spawn(move || watch(thread, own, others, submit))
     {
         tracing::warn!(%error, "BOGDY_CORE_THREADS=main: no watcher thread; only the main thread is placed");
     }
@@ -332,8 +386,22 @@ const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 /// A report line at most every this many passes (30 s), when something changed.
 const WATCH_REPORT_PASSES: u32 = 15;
 
+/// Reserve the core only after reading back the requested CPU set.
+fn submit_placed_on(
+    submit: &[u32],
+    mut read: impl FnMut() -> Option<Vec<u32>>,
+    apply: impl FnOnce() -> bool,
+) -> bool {
+    let Some(current) = read() else { return false };
+    current == submit || (apply() && read().as_deref() == Some(submit))
+}
+
 /// The watcher of `BOGDY_CORE_THREADS=main` (see [`core_threads_main`]).
-fn watch(main: u32, own: Vec<u32>, others: Vec<u32>) {
+fn watch(main: u32, own: Vec<u32>, others: Vec<u32>, submit: Vec<u32>) {
+    let mut others = others;
+    let mut off = own.clone();
+    let mut reserved = false;
+    let mut submit_placed = 0u32;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
@@ -370,6 +438,31 @@ fn watch(main: u32, own: Vec<u32>, others: Vec<u32>) {
             if unsafe { api::set(main_handle, own.as_ptr(), own.len() as u32) }
             {
                 main_reset += 1;
+            }
+        }
+        // Durkz-AMD: bogdy-submit-ahead on its core (again if moved).
+        let submit_id = SUBMIT_THREAD.load(Relaxed);
+        if !submit.is_empty() && submit_id != 0 && (reserved || others.iter().any(|id| !submit.contains(id))) {
+            let handle = local_thread(access, submit_id);
+            if !handle.is_null() {
+                let confirmed = submit_placed_on(&submit, || selected(handle), || {
+                    // SAFETY: a thread of this process with set rights; system set ids.
+                    let ok = unsafe { api::set(handle, submit.as_ptr(), submit.len() as u32) };
+                    if ok {
+                        submit_placed += 1;
+                    }
+                    ok
+                });
+                // SAFETY: opened above.
+                unsafe { CloseHandle(handle) };
+                if confirmed && !reserved {
+                    // Revisit threads placed before the worker registered.
+                    others.retain(|id| !submit.contains(id));
+                    off.extend_from_slice(&submit);
+                    reserved = true;
+                    seen_once.append(&mut done);
+                    tracing::info!(thread = submit_id, own = ?submit, times = submit_placed, "BOGDY_CORE_THREADS_SUBMIT: bogdy-submit-ahead placed on its core");
+                }
             }
         }
         let now = process_threads();
@@ -443,7 +536,7 @@ fn watch(main: u32, own: Vec<u32>, others: Vec<u32>) {
         done.retain(|t| now.contains(t));
         let mut next_once = Vec::new();
         for &t in &now {
-            if t == main || t == holder || done.contains(&t) || title.contains(&t) {
+            if t == main || t == holder || (t == submit_id && reserved) || done.contains(&t) || title.contains(&t) {
                 continue;
             }
             if !seen_once.contains(&t) {
@@ -458,7 +551,7 @@ fn watch(main: u32, own: Vec<u32>, others: Vec<u32>) {
                 continue;
             }
             if let Some(current) = selected(handle)
-                && let Some(set) = set_for_ours(&current, &own, &others)
+                && let Some(set) = set_for_ours(&current, &off, &others)
             {
                 // SAFETY: the handle has set rights; system set ids.
                 if unsafe { api::set(handle, set.as_ptr(), set.len() as u32) }
@@ -566,6 +659,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reserve_submit_core_only_after_confirmed_placement() {
+        let ids = [2, 3];
+        assert!(!submit_placed_on(&ids, || None, || panic!("cannot read affinity")));
+        assert!(!submit_placed_on(&ids, || Some(vec![]), || false));
+        assert!(!submit_placed_on(&ids, || Some(vec![]), || true));
+        assert!(submit_placed_on(&ids, || Some(ids.to_vec()), || panic!("already placed")));
+        let mut reads = [vec![], ids.to_vec()].into_iter();
+        assert!(submit_placed_on(&ids, || reads.next(), || true));
+    }
+
+    #[test]
     fn should_look_up_the_processor_set_calls_at_run_time() {
         // Windows 10+ has both; where one is missing (Wine) `mode()` falls to Off.
         assert!(api::available());
@@ -634,6 +738,19 @@ mod tests {
             })
             .collect()
     }
+    /// Durkz-AMD: the submit thread's core is another core under the main
+    /// one's L3, none without SMT or with fewer than six cores.
+    #[test]
+    fn should_give_the_submit_thread_another_core_under_the_same_cache() {
+        assert_eq!(second_core(&smt(8), 7), Some(6));
+        assert_eq!(second_core(&smt(8), 3), Some(7));
+        // Main core 5 is under the second L3 (cores 3-5): the submit core too.
+        assert_eq!(second_core(&zen2_3600(), 5), Some(4));
+        assert_eq!(second_core(&smt(4), 3), None, "fewer than six cores");
+        let no_smt: Vec<Set> = smt(8).into_iter().step_by(2).collect();
+        assert_eq!(second_core(&no_smt, 7), None, "no SMT");
+    }
+
     #[test]
     fn should_split_the_main_core_from_the_rest() {
         let (own, others) = split_core(&zen2_3600(), 5).expect("a split");

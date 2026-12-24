@@ -183,8 +183,8 @@ type TextureWrites = smallvec::SmallVec<[usize; 32]>;
 /// to the card is counted among the writes: copies that meet the flights'
 /// writes, and the bytes other copies' flights write under a refresh (a
 /// refresh followed by card copies closes them as that copy's writes).
-fn summary(
-    hosts: &[&super::HostList],
+fn summary<'a>(
+    hosts: impl Iterator<Item = &'a super::HostList>,
     line: Option<(&[(usize, usize)], &[(usize, usize, usize)])>,
     textures: &mut TextureWrites,
 ) -> Summary {
@@ -322,25 +322,28 @@ struct Plan {
 /// submissions (~85%+ of calls) skip `FastSet`, `line()` locking/cloning,
 /// and per-list `Summary` heap allocations completely.
 fn quick_weight(lists: &[This], threshold: u64) -> u64 {
+    quick_weight_of(lists.iter().flat_map(|&l| crate::list::host_lists_of(l)), threshold)
+}
+
+/// [`quick_weight`] of host lists.
+fn quick_weight_of<'a>(hosts: impl Iterator<Item = &'a super::HostList>, threshold: u64) -> u64 {
     use super::Step;
     let mut total = 0u64;
-    for &l in lists {
-        for h in crate::list::host_lists_of(l) {
-            let d = h.deferred();
-            total += 1 + d.copies.len() as u64;
-            if total >= threshold {
-                return total;
-            }
-            for step in &d.copies {
-                match step {
-                    &Step::Copy(_, _, len, _) | &Step::Fill(_, _, len, _) => {
-                        total += (len >> 16) as u64;
-                        if total >= threshold {
-                            return total;
-                        }
+    for h in hosts {
+        let d = h.deferred();
+        total += 1 + d.copies.len() as u64;
+        if total >= threshold {
+            return total;
+        }
+        for step in &d.copies {
+            match step {
+                &Step::Copy(_, _, len, _) | &Step::Fill(_, _, len, _) => {
+                    total += (len >> 16) as u64;
+                    if total >= threshold {
+                        return total;
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
     }
@@ -359,14 +362,14 @@ fn plan_with(lists: &[This], threshold: u64) -> Plan {
         add(CUT_TWICE, 1);
         return Plan { cuts: Cuts::Fallback, hosts: Vec::new(), summaries: Vec::new() };
     }
-    let hosts: Vec<Vec<&super::HostList>> = lists.iter().map(|&l| crate::list::host_lists_of(l)).collect();
-    let counts: Vec<usize> = hosts.iter().map(Vec::len).collect();
+    let counts: Vec<usize> = lists.iter().map(|&l| crate::list::host_list_count(l)).collect();
     let (written, by_copy) = {
         let line = super::line();
         (line.written.clone(), line.by_copy.clone())
     };
     let mut textures = TextureWrites::new();
-    let sums: Vec<Summary> = lists.iter().zip(&hosts).map(|(&list, hosts)| {
+    let sums: Vec<Summary> = lists.iter().map(|&list| {
+        let hosts = crate::list::host_lists_of(list);
         let mut summary = summary(hosts, Some((&written, &by_copy)), &mut textures);
         // Keep setup syncs in the first group because they order the whole
         // submission behind earlier work on the other queue.
@@ -570,6 +573,140 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
         submitted = host.execute_late_group(taken, order, queue, [0; 2], submitted);
     }
     drop(submitted);
+    sent_stats();
+    true
+}
+
+/// Whether calls are split and sent group by group.
+pub(crate) fn live() -> bool {
+    mode() == LIVE
+}
+
+/// Durkz-AMD `BOGDY_SUBMIT_AHEAD_SPLIT` (on with send as prepared live;
+/// `0` off): whether [`execute_detached`] splits submit ahead's calls. One
+/// run gained 2 to 3 ms a frame by it, its must-be-zero counts at zero.
+fn ahead_split() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| live() && !std::env::var("BOGDY_SUBMIT_AHEAD_SPLIT").is_ok_and(|v| v.trim() == "0"))
+}
+
+pub(crate) struct AheadBatch {
+    pub(crate) taken: Vec<crate::list::Detached>,
+    pub(crate) order: Vec<usize>,
+    /// Exclusive host-list end and setup sync for each title list.
+    shape: Vec<(usize, bool)>,
+}
+
+/// Collect split boundaries while detaching, using the same duplicate check.
+pub(crate) fn detach_ahead(lists: &[This]) -> AheadBatch {
+    let mut shape = Vec::new();
+    let (taken, order) = if lists.len() >= 2 && ahead_split() {
+        shape.reserve_exact(lists.len());
+        let detached = crate::list::detach_with_shape(lists, Some(&mut shape));
+        if shape.len() != lists.len() {
+            add(CUT_TWICE, 1);
+            shape.clear();
+        }
+        detached
+    } else {
+        crate::list::detach(lists)
+    };
+    AheadBatch { taken, order, shape }
+}
+
+/// Durkz-AMD: [`execute`] for a call `bogdy-submit-ahead` sends
+/// (`crate::queue::Ahead::run`), its lists already detached on the title's
+/// thread, with boundaries from [`detach_ahead`]. With submit ahead on, every
+/// title submission took this path and none was split: the card began a
+/// submission of 200 lists only once all were prepared. The plan is made
+/// here, under the submission lock, against the flights in the air now, as
+/// [`execute`] makes it. Gives the lists back where it sends nothing.
+#[allow(clippy::result_large_err)]
+pub(crate) fn execute_detached(
+    host: &super::Host,
+    batch: AheadBatch,
+    queue: usize,
+) -> Result<(), (Vec<crate::list::Detached>, Vec<usize>)> {
+    let AheadBatch { taken, order, shape } = batch;
+    if !ahead_split() {
+        return Err((taken, order));
+    }
+    line_due();
+    add(CALLS, 1);
+    let threshold = min_weight();
+    // A complete shape implies every list detached exactly once in order.
+    if shape.len() < 2
+        || shape.last().map(|entry| entry.0) != Some(taken.len())
+        || order.len() != taken.len()
+        || quick_weight_of(taken.iter().map(|d| d.host()), threshold) < threshold
+    {
+        add(SMALL, 1);
+        return Err((taken, order));
+    }
+    let planning = Instant::now();
+    let submitted = Some(host.submitted.lock().unwrap_or_else(|e| e.into_inner()));
+    let (written, by_copy) = {
+        let line = super::line();
+        (line.written.clone(), line.by_copy.clone())
+    };
+    let mut textures = TextureWrites::new();
+    let mut at = 0;
+    let sums: Vec<Summary> = shape
+        .iter()
+        .map(|&(end, sync)| {
+            let hosts = taken[at..end].iter().map(|d| d.host());
+            at = end;
+            let mut summary = summary(hosts, Some((&written, &by_copy)), &mut textures);
+            summary.run |= sync;
+            summary
+        })
+        .collect();
+    let cuts = cut_bounds_with(&sums, parts(), threshold, || crate::copyback::buffers::will_copy(&textures));
+    add(PLAN_US, planning.elapsed().as_micros() as u64);
+    let bounds = match cuts {
+        Cuts::Fallback => return Err((taken, order)),
+        Cuts::Whole => {
+            drop(host.execute_late_group(taken, order, queue, [0; 2], submitted));
+            return Ok(());
+        }
+        Cuts::Split(bounds) => bounds,
+    };
+    let _clear = Clear;
+    CALL.with(|c| {
+        *c.borrow_mut() = Some(Call {
+            mode: LIVE,
+            bounds: bounds.clone(),
+            summaries: sums,
+            run_ends: Vec::new(),
+            group: 0,
+            last_sent: None,
+            sends: Vec::new(),
+            begun: None,
+            prepared: Vec::new(),
+        })
+    });
+    let mut rest = taken.into_iter();
+    let mut start = 0;
+    let mut submitted = submitted;
+    for g in 0..bounds.len() - 1 {
+        CALL.with(|c| {
+            if let Some(call) = c.borrow_mut().as_mut() {
+                call.group = g;
+            }
+        });
+        let end = shape[bounds[g + 1] - 1].0;
+        let n = end - start;
+        start = end;
+        let group: Vec<_> = rest.by_ref().take(n).collect();
+        submitted = host.execute_late_group(group, (0..n).collect(), queue, [0; 2], submitted);
+    }
+    drop(submitted);
+    sent_stats();
+    Ok(())
+}
+
+/// The counts of the groups a split call sent.
+fn sent_stats() {
     let sends = CALL.with(|c| c.borrow_mut().as_mut().map(|call| std::mem::take(&mut call.sends))).unwrap_or_default();
     add(GROUPS, sends.len() as u64);
     if sends.len() > 1 {
@@ -579,7 +716,6 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
         let advance: u64 = sends[..sends.len() - 1].iter().map(|&t| last.duration_since(t).as_micros() as u64).sum();
         add(ADVANCE_US, advance);
     }
-    true
 }
 
 /// `Host::submit`, on entry.

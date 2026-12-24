@@ -400,7 +400,9 @@ static GROWTH: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
 static UPLOAD_GROWTH: crate::refill::Refill = crate::refill::Refill::new();
 const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const UPLOAD_LIMIT: usize = 8;
-const UPLOAD_IDLE_MS: u64 = 10_000;
+/// Long enough to outlast the pause between two bursts: at 10 s a drive through the city let a heap go and made it
+/// again every 10 to 20 s, 70 to 100 ms each time while the frame waited. Memory pressure still frees them at once.
+const UPLOAD_IDLE_MS: u64 = 120_000;
 static PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn needs_room(pool: &Pool) -> bool {
@@ -1029,6 +1031,9 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     MADE_BY[kind as usize][usize::from(len == 0)].fetch_add(1, Ordering::Relaxed);
     if len != 0 {
         LOOSE_US.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+        if took.as_millis() >= 20 {
+            tracing::info!(kind = kind_name(kind), took_ms = took.as_millis() as u64, "memory: a buffer waited for a slow heap creation");
+        }
     }
     crate::made::at("heap of placed buffers", size);
     crate::hostmem::heap_of_pieces(kind.place(), size);
@@ -1091,6 +1096,12 @@ fn give(kind: Kind, heap: usize, at: u64, len: u64) {
     COUNT[1].fetch_add(1, Ordering::Relaxed);
 }
 
+/// How many empty heaps of a kind stay when another empties: one, and one more of the PC's memory, where making one again
+/// (128 MiB) held a frame up for 70 to 100 ms.
+fn spares_of(kind: Kind) -> usize {
+    if matches!(kind, Kind::ReadBack | Kind::Shared) { 2 } else { 1 }
+}
+
 /// A piece free again: joined with the free pieces beside it. A heap it
 /// leaves empty is released unless it is its kind's spare (module comment,
 /// "Heaps go back").
@@ -1122,7 +1133,8 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
         if retain && pool.heaps.iter().flatten().filter(|h| h.empty()).count() <= UPLOAD_LIMIT {
             return;
         }
-        if pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty)) {
+        let others = pool.heaps.iter().enumerate().filter(|&(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty)).count();
+        if others >= spares_of(kind) {
             pool.heaps[heap].take()
         } else {
             None

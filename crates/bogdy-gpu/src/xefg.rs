@@ -168,6 +168,12 @@ pub(crate) fn presents() -> bool {
     PRESENTS.load(Acquire)
 }
 
+/// The first Present creates the chain. Keep it on the title thread and
+/// size it for a whole-picture copy even before Intel takes ownership.
+pub(crate) fn presents_or_starting() -> bool {
+    presents() || (!declined() && on())
+}
+
 static PRESENTS: AtomicBool = AtomicBool::new(false);
 /// The swap chain was made without Intel's ([`declined`]), and though it was
 /// asked for ([`failed`]).

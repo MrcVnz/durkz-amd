@@ -226,6 +226,12 @@ impl Timer {
     }
 }
 
+/// Sleeps about `wait` on a high-resolution timer of the calling thread's.
+pub(crate) fn nap(wait: Duration) {
+    thread_local!(static TIMER: Timer = Timer::new());
+    TIMER.with(|timer| timer.sleep(wait));
+}
+
 impl Drop for Timer {
     fn drop(&mut self) {
         #[cfg(windows)]

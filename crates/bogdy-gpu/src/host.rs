@@ -258,6 +258,9 @@ pub(crate) struct Host {
     /// Per host queue, the value of `copy_fence` it was told to wait for
     /// last, or found reached ([`Host::behind_copies`]).
     copy_waited: Mutex<[u64; 2]>,
+    /// `BOGDY_TILED_COPY_QUEUE=1`: a copy queue of their own for the copies
+    /// that go behind tile mappings (None: they share `copy_queue`).
+    tiled_copies: Option<TiledCopies>,
     /// Signalled on the graphics queue behind changes to the tile mappings
     /// of the pieces' buffers ([`Host::geometry_tiles_sent`]): the last
     /// value signalled, and the value the copy queue was told to wait for
@@ -355,6 +358,52 @@ fn keep_copy(number: u64, (lease, list): Small) {
     lease.closed();
     COPY_LISTS.lock().unwrap_or_else(|e| e.into_inner()).push((number, Some(lease), list));
 }
+
+/// Durkz-AMD, `BOGDY_TILED_COPY_QUEUE=1` (off by default): the copies into
+/// reserved buffers (pieces, buffer objects, taken buffers) on a copy queue of
+/// their own. They wait for the graphics queue to reach the tile mappings, and
+/// on the shared queue the fed heap's later copies waited with them. The two
+/// queues never write the same buffer: only [`Host::heap_send`] writes the
+/// heap, and it writes nothing else. Host queues go behind both.
+struct TiledCopies {
+    queue: ID3D12CommandQueue,
+    fence: ID3D12Fence,
+    /// As [`Host::copy_sent`] and [`Host::copy_waited`].
+    sent: std::sync::atomic::AtomicU64,
+    waited: Mutex<[u64; 2]>,
+    unsignalled: std::sync::atomic::AtomicBool,
+}
+
+impl TiledCopies {
+    fn wanted() -> bool {
+        bogdy_core::switches::var("BOGDY_TILED_COPY_QUEUE")
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    }
+
+    fn new(device: &ID3D12Device) -> windows::core::Result<Self> {
+        // SAFETY: plain object creation.
+        let (queue, fence) = unsafe {
+            let queue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_COPY,
+                ..Default::default()
+            })?;
+            (queue, device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?)
+        };
+        tracing::info!("tiled copy queue (BOGDY_TILED_COPY_QUEUE=1): copies behind tile mappings run on a queue of their own");
+        Ok(Self {
+            queue,
+            fence,
+            sent: std::sync::atomic::AtomicU64::new(0),
+            waited: Mutex::new([0; 2]),
+            unsignalled: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+}
+
+/// Since the last frame line: waits for tile mappings put on a copy queue
+/// ([`Host::copies_behind_tiles`]), and the fed heap's lists sent to the
+/// shared queue while it still stood behind one.
+static TILE_WAITS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Copy-queue work still needs a fence signal ([`Host::signal_copies`]).
 static COPIES_UNSIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -539,6 +588,7 @@ mod copy_span_tests {
 pub(crate) fn copy_line(frames: f64) {
     let c: [u64; 2 * COPY_CLASSES + 2] = std::array::from_fn(|i| COPY_COUNTS[i].swap(0, Ordering::Relaxed));
     let waits = COPY_WAITS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    let tiles = TILE_WAITS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     if c.iter().all(|&v| v == 0) && waits == [0, 0] {
         return;
     }
@@ -546,10 +596,11 @@ pub(crate) fn copy_line(frames: f64) {
     let mb = |v: u64| v as f64 / 1e6 / frames;
     let class = |k: CopyClass| (n(c[2 * k as usize]), mb(c[2 * k as usize + 1]));
     let [h, o, t, w] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces].map(class);
-    tracing::debug!(
+    tracing::info!(
         "the copy queue per frame: copies sent (MB) of the fed graphics heap {:.1} ({:.2}), of buffer objects {:.1} \
          ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}); {:.1} lists, {:.1} fence \
-         signals; host submissions put behind it {:.1}, of them {:.1} it had not reached",
+         signals; host submissions put behind it {:.1}, of them {:.1} it had not reached; waits for tile mappings \
+         {:.2}, lists of the fed heap sent behind one still pending {:.2}",
         h.0,
         h.1,
         o.0,
@@ -562,6 +613,8 @@ pub(crate) fn copy_line(frames: f64) {
         n(c[COPY_SIGNAL_COUNT]),
         n(waits[0]),
         n(waits[1]),
+        n(tiles[0]),
+        n(tiles[1]),
     );
 }
 
@@ -790,6 +843,7 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::drivercache::start();
+    crate::shadow::object_direct_graves_sweep();
     // Share one snapshot across shadow eviction and every upload queue.
     let memory = memory_status();
     let idle_ms = crate::staging::idle_ms(memory.as_ref().map(|m| m.ullAvailPhys.min(m.ullAvailPageFile)));
@@ -2069,7 +2123,7 @@ fn list_fence_route_in(q: RetireQueues<'_>, this: u64, due: Vec<ListFenced>, now
     let mut held = Vec::new();
     for ListFenced { object, then } in due {
         match then {
-            Then::Held { hold, bytes } if !pressed => held.push((hold, bytes, object)),
+            Then::Held { hold, bytes } if !pressed => held.push((hold, bytes, held_key(&*object.0), object)),
             Then::Held { .. } | Then::Retired => retired.push((this, object)),
         }
     }
@@ -2256,7 +2310,9 @@ fn resource_bytes_by(desc: &D3D12_RESOURCE_DESC, reserved: bool, real: bool) -> 
 /// [`retire_in`]'s queueing into the hold `held` (the hold on, outside a
 /// submission's own window): true if the keeper should look.
 fn retire_held_in(held: &crate::hangring::Hold<Retired>, object: Retired, hold: u64, started: u64, now: u64, bytes: u64) -> bool {
-    held.push(started, hold, now, bytes, object)
+    // Durkz-AMD: each object's bytes once (`crate::hangring::HoldQueue::push_keyed`).
+    let key = held_key(&*object.0);
+    held.push_keyed(started, hold, now, bytes, key, object)
 }
 
 /// Drops what `held` kept for submissions up to `finished` at `now`, on this thread
@@ -4474,6 +4530,7 @@ fn create() -> Result<Host, DeviceFailure> {
             })?
         };
         let copy_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let tiled_copies = if uploads.graphics || !TiledCopies::wanted() { None } else { Some(TiledCopies::new(&device)?) };
         let tiles_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -4530,6 +4587,7 @@ fn create() -> Result<Host, DeviceFailure> {
             copy_fence,
             copy_sent: std::sync::atomic::AtomicU64::new(0),
             copy_waited: Mutex::new([0; 2]),
+            tiled_copies,
             tiles_fence,
             tiles_sent: std::sync::atomic::AtomicU64::new(0),
             tiles_waited: std::sync::atomic::AtomicU64::new(0),
@@ -10998,6 +11056,20 @@ impl Host {
         let Some((lease, list)) = self.copy_list() else {
             fail(format_args!("no list for the copy queue"));
         };
+        let heap = copies[0].class == CopyClass::Heap;
+        debug_assert!(copies.iter().all(|c| (c.class == CopyClass::Heap) == heap));
+        let tiled = self.tiled_copies.as_ref().filter(|_| !heap);
+        let (queue, unsignalled) = match tiled {
+            Some(t) => (&t.queue, &t.unsignalled),
+            None => (&self.copy_queue, &COPIES_UNSIGNALLED),
+        };
+        // SAFETY: a plain query.
+        if heap
+            && self.tiled_copies.is_none()
+            && unsafe { self.tiles_fence.GetCompletedValue() } < self.tiles_waited.load(Ordering::Relaxed)
+        {
+            TILE_WAITS[1].fetch_add(1, Ordering::Relaxed);
+        }
         let mut counts = [0; 2 * COPY_CLASSES];
         // SAFETY: the list's last submission finished; the caller keeps the
         // source and destination buffers alive until this one finishes.
@@ -11010,7 +11082,7 @@ impl Host {
                     counts[2 * copy.class as usize + 1] += len;
                 });
                 list.Close()?;
-                crate::residency::execute(&self.copy_queue, &[Some((*list).clone())]);
+                crate::residency::execute(queue, &[Some((*list).clone())]);
                 Ok(())
             })
         };
@@ -11024,7 +11096,7 @@ impl Host {
             }
         }
         COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
-        COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
+        unsignalled.store(true, Ordering::Relaxed);
     }
 
     /// Signals [`Host::copy_fence`] once behind any unsignalled copy-queue
@@ -11032,14 +11104,23 @@ impl Host {
     /// CPU submission preparation. Called under the submission lock, as
     /// [`Host::copy_send`] is.
     fn signal_copies(&self) {
-        if COPIES_UNSIGNALLED.swap(false, Ordering::Relaxed) {
-            let value = self.copy_sent.load(Ordering::Acquire) + 1;
-            // SAFETY: our queue and its fence.
-            if let Err(e) = unsafe { self.copy_queue.Signal(&self.copy_fence, value) } {
-                fail(format_args!("the copy queue's fence could not be signalled ({e})"));
+        let signal = |unsignalled: &std::sync::atomic::AtomicBool,
+                      queue: &ID3D12CommandQueue,
+                      fence: &ID3D12Fence,
+                      sent: &std::sync::atomic::AtomicU64| {
+            if unsignalled.swap(false, Ordering::Relaxed) {
+                let value = sent.load(Ordering::Acquire) + 1;
+                // SAFETY: our queue and its fence.
+                if let Err(e) = unsafe { queue.Signal(fence, value) } {
+                    fail(format_args!("the copy queue's fence could not be signalled ({e})"));
+                }
+                sent.store(value, Ordering::Release);
+                COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
             }
-            self.copy_sent.store(value, Ordering::Release);
-            COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
+        };
+        signal(&COPIES_UNSIGNALLED, &self.copy_queue, &self.copy_fence, &self.copy_sent);
+        if let Some(t) = &self.tiled_copies {
+            signal(&t.unsignalled, &t.queue, &t.fence, &t.sent);
         }
     }
 
@@ -11058,20 +11139,34 @@ impl Host {
             return;
         }
         self.signal_copies();
-        let value = self.copy_sent.load(Ordering::Acquire);
-        let mut waited = self.copy_waited.lock().unwrap_or_else(|e| e.into_inner());
+        self.behind_fence(queue, &self.copy_fence, &self.copy_sent, &self.copy_waited);
+        if let Some(t) = &self.tiled_copies {
+            self.behind_fence(queue, &t.fence, &t.sent, &t.waited);
+        }
+    }
+
+    /// [`Host::behind_copies`] for one copy queue's fence.
+    fn behind_fence(
+        &self,
+        queue: usize,
+        fence: &ID3D12Fence,
+        sent: &std::sync::atomic::AtomicU64,
+        waited: &Mutex<[u64; 2]>,
+    ) {
+        let value = sent.load(Ordering::Acquire);
+        let mut waited = waited.lock().unwrap_or_else(|e| e.into_inner());
         if value <= waited[queue] {
             return;
         }
         waited[queue] = value;
         COPY_WAITS[0].fetch_add(1, Ordering::Relaxed);
         // SAFETY: a plain query.
-        if unsafe { self.copy_fence.GetCompletedValue() } >= value {
+        if unsafe { fence.GetCompletedValue() } >= value {
             return;
         }
         // SAFETY: our queue and the copy queue's fence, at a value whose
         // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
+        if let Err(e) = unsafe { self.queues[queue].Wait(fence, value) } {
             fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
         }
         COPY_WAITS[1].fetch_add(1, Ordering::Relaxed);
@@ -11123,12 +11218,18 @@ impl Host {
     /// left the registry.
     fn texture_send(&self, number: u64, mut coalesce: Option<&mut PreludeSends>) {
         let _zone = bogdy_tracy::zone!("texture_send");
+        use crate::submitzones::{enter as part, Place as P};
         // The mip handles' first: a handle's slots are made again after its
         // texture's copies, under the same holds.
-        self.mips_send(number, coalesce.as_deref_mut());
+        {
+            let _part = part(P::MipsSend);
+            self.mips_send(number, coalesce.as_deref_mut());
+        }
         if let Some(drained) = crate::texevents::take() {
+            let _part = part(P::TexDrain);
             self.texture_drain(number, drained, coalesce);
         }
+        let _due_part = part(P::TexDue);
         let due = crate::texevents::due();
         if !due.is_empty() {
             let began = std::time::Instant::now();
@@ -11138,6 +11239,8 @@ impl Host {
             }
             crate::texevents::flips_took(began.elapsed().as_micros() as u64);
         }
+        drop(_due_part);
+        let _linger_part = part(P::TexLinger);
         // Last, so that a slot held on a released texture is flipped
         // first: the slots whose released texture no list reads any more.
         for (handle, hosted) in crate::texevents::lingered(finished()) {
@@ -11274,7 +11377,10 @@ impl Host {
         use crate::mips::Op;
         use crate::texevents::Hosted;
         // The kept textures' look at the card's memory, once a submission.
-        crate::mips::submission();
+        {
+            let _part = crate::submitzones::enter(crate::submitzones::Place::MipsKeep);
+            crate::mips::submission();
+        }
         let ops = crate::mips::take();
         if ops.is_empty() {
             return;
@@ -13306,9 +13412,11 @@ impl Host {
         }
         // SAFETY: our queue and a fence of ours, at a value whose signal is
         // on the graphics queue.
-        if let Err(e) = unsafe { self.copy_queue.Wait(&self.tiles_fence, value) } {
+        let queue = self.tiled_copies.as_ref().map_or(&self.copy_queue, |t| &t.queue);
+        if let Err(e) = unsafe { queue.Wait(&self.tiles_fence, value) } {
             fail(format_args!("the copy queue could not be told to wait for the tile mappings ({e})"));
         }
+        TILE_WAITS[0].fetch_add(1, Ordering::Relaxed);
         crate::pieces::copies_waited();
     }
 
@@ -13752,11 +13860,18 @@ impl Host {
         }
         crate::submitzones::to(crate::submitzones::Place::Begin);
         let behind = late && flying();
+        use crate::submitzones::{enter as part, Place as P};
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
-        crate::descriptor::make_waiting();
+        {
+            let _part = part(P::MakeWaiting);
+            crate::descriptor::make_waiting();
+        }
         // The title's freed view slots whose lists have finished go back to its pool.
-        crate::slotfree::send();
+        {
+            let _part = part(P::SlotFree);
+            crate::slotfree::send();
+        }
         // Diagnostics only: the title lists closed so far, as this one starts.
         TITLE_CLOSES_AT_START.store(TITLE_CLOSES.load(Ordering::Relaxed), Ordering::Relaxed);
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
@@ -13767,7 +13882,9 @@ impl Host {
         // only after the ledger, so it pairs with this order.) What it lets
         // go is handed to the fence's router, which queues it behind this
         // submission on its own thread: inside the window measured below.
+        let ledger = part(P::Ledger);
         list_fence_submitted(runs, this_submission);
+        drop(ledger);
         // V2.7 (`BOGDY_RETIRE_HOLD`): what this thread retires from here to
         // the end of the call is this submission's own (upload buffers, the
         // lists' steps), and waits for it exactly as in V2.6.
@@ -13779,10 +13896,12 @@ impl Host {
         // ([`Host::graphics_send`], [`Host::graphics_lists`]). Compute
         // lists go behind the graphics queue's work they need, and no more
         // ([`Host::compute_lists`]).
+        let ordered = part(P::Ordered);
         if queue == crate::queues::GRAPHICS {
             self.order(crate::queues::GRAPHICS, after[crate::queues::COMPUTE], crate::queues::WHY_TITLE);
         }
         let floor = self.title_ordered(queue, after);
+        drop(ordered);
         crate::queues::submitted(queue);
         // A title list with a wait for earlier work (its setup lists): the
         // submission goes behind everything submitted before it on both
@@ -13806,9 +13925,15 @@ impl Host {
         // Uploads into title texture objects at the title's events
         // (`crate::texevents`, the video planes): on the queue ahead of
         // every list of this submission.
-        self.object_send(this_submission, prelude_sends.as_mut());
+        {
+            let _part = part(P::ObjectSend);
+            self.object_send(this_submission, prelude_sends.as_mut());
+        }
         // The ranges shaders write are counted for it (with the relay).
-        crate::shadow::preparing(this_submission);
+        {
+            let _part = part(P::Preparing);
+            crate::shadow::preparing(this_submission);
+        }
         let started = std::time::Instant::now();
         note_hitch_us(HITCH_PRE_PREP, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
@@ -13848,6 +13973,7 @@ impl Host {
         // fence with this drain if neither needs an early graphics wait.
         if crate::heapfeed::queued() {
             crate::submitzones::to(crate::submitzones::Place::SmallSend);
+            let _part = part(P::HeapSend);
             self.heap_send(this_submission, prelude_sends.as_mut());
         }
         if !own {
@@ -13856,8 +13982,10 @@ impl Host {
             // (ported code: see NOTICE.md).
             self.pieces_send(this_submission);
             if crate::shadow::owned_sends_waiting() {
+                let _part = part(P::OwnedSend);
                 self.small_send(this_submission, prelude_sends.as_mut());
             }
+            let _part = part(P::CopySignal);
             self.signal_copies();
         }
         crate::submitzones::to(crate::submitzones::Place::AskOnce);
@@ -13967,9 +14095,9 @@ impl Host {
             // what the long path below gives it and no more: no steps, no
             // prelude, no barriers, no send, no group end.
             if short_paths && list.short_path(own, fill_waits.as_ref().is_some_and(|w| w.contains_key(&i))) {
+                let _part = part(P::ShortPath);
                 list.ring_pipelines(this_submission, queue, i);
                 sendprep::prepared();
-                crate::submitzones::to(crate::submitzones::Place::Preludes);
                 if i == 0 {
                     crate::cardzones::layers_before(i, queue);
                 }
@@ -13986,9 +14114,9 @@ impl Host {
             if barrier_paths
                 && list.barrier_path(own, fill_waits.as_ref().is_some_and(|w| w.contains_key(&i)), fold_barriers)
             {
+                let _part = part(P::BarrierPath);
                 list.ring_pipelines(this_submission, queue, i);
                 sendprep::prepared();
-                crate::submitzones::to(crate::submitzones::Place::Preludes);
                 if let Some(batches) = list.fold_barriers(true, unique) {
                     list.layouts_submitted();
                     queue_barriers(&mut prelude, batches);
@@ -14050,6 +14178,7 @@ impl Host {
             let separate = false;
             let standalone = if send_title_list || write_mark || separate {
                 let tail = title_tail.take();
+                let _part = part(P::PreludeFlush);
                 let standalone = self.flush_prelude(queue, this_submission, &mut prelude, tail, &mut lists);
                 if let Some(title) = tail {
                     title.finish_pending_close();
@@ -14193,11 +14322,13 @@ impl Host {
         // (`crate::shadow::owned_sends`): up ahead of everything.
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         if crate::shadow::owned_sends_waiting() {
+            let _part = part(P::OwnedSend);
             self.small_send(this_submission, prelude_sends.as_mut());
         }
         // Drain the fed-heap writes announced during preparation. The
         // submission's lists run behind both the scatter and copy queues.
         if crate::heapfeed::queued() {
+            let _part = part(P::HeapSend);
             self.heap_send(this_submission, prelude_sends.as_mut());
         }
         // `BOGDY_HEAP_DIRECT` / `BOGDY_OBJECT_DIRECT`: past the last take of
@@ -14209,7 +14340,11 @@ impl Host {
         let mut cut_executed = CutExecuted::executed(this_submission);
         // Signal after the copy uploads so the fence can complete during
         // tile mapping and the rest of submission preparation.
-        self.signal_copies();
+        {
+            let _part = part(P::CopySignal);
+            self.signal_copies();
+        }
+        let tiles = part(P::TileSend);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
@@ -14217,6 +14352,7 @@ impl Host {
         // Tile mappings of the alias pool's reserved copies (`crate::poolheap`),
         // likewise ahead of the lists (upstream#5693).
         crate::poolheap::send(self);
+        drop(tiles);
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
         let card = self.card_before(&back, flown, tail.as_ref(), prelude_sends.as_mut());
@@ -15036,6 +15172,7 @@ impl HostList {
 
     fn finish_pending_close(&self) {
         if self.pending_close() {
+            let _part = crate::submitzones::enter(crate::submitzones::Place::TitleClose);
             self.close_native();
             self.pending_close.store(false, Ordering::Relaxed);
             PENDING_CLOSES.fetch_sub(1, Ordering::Relaxed);
@@ -17853,13 +17990,19 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 /// The swap chain's buffer count, at its making and at every resize.
 const BUFFERS: u32 = 2;
 
+/// The swap chain's buffers: more where the showing queue presents three or four pictures to each
+/// frame of the title's (`crate::dlssfg`), whose present else waits until one is free.
+pub(crate) fn buffers() -> u32 {
+    if crate::dlssfg::lane_shows() { 4 } else { BUFFERS }
+}
+
 /// Whether the swap chain was made to present without waiting for the
 /// screen's refresh and with tearing allowed (the system says it can:
 /// `DXGI_FEATURE_PRESENT_ALLOW_TEARING`). A present that names it goes to the
 /// screen when it is made, which a screen of variable refresh follows
 /// (G-SYNC, FreeSync); one that does not is held to the fixed refresh, in a
 /// window as on the whole screen. Set where the swap chain is made.
-static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
@@ -18135,6 +18278,10 @@ struct Meter {
     copy_stats_frames: u64,
     drawn: u64,
     logged: std::time::Instant,
+    /// Durkz-AMD: frames since the last logged line. The counters drained
+    /// only at that line sum its whole window (about 5 s), so they are
+    /// divided by these, not by the last second's frames.
+    logged_frames: f64,
     /// When the frame before was presented, and the times between
     /// presents since the last logged line, in microseconds
     /// ([`Meter::intervals_line`]).
@@ -18161,6 +18308,7 @@ impl Meter {
             copy_stats_frames: 0,
             drawn: crate::draw::drawn(),
             logged: now,
+            logged_frames: 0.0,
             presented: None,
             cpu: crate::hitchcpu::Reading::default(),
             intervals: Vec::new(),
@@ -18236,6 +18384,7 @@ impl Meter {
         } else {
             crate::hitchcpu::Used::default()
         };
+        crate::prof::frame();
         let mut frame_dt_us = 0;
         if let Some(before) = self.presented.replace(now) {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
@@ -18334,6 +18483,7 @@ impl Meter {
         }
         let drawn = crate::draw::drawn();
         let frames = f64::from(self.frames);
+        self.logged_frames += frames;
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
@@ -18526,11 +18676,12 @@ impl Meter {
         let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
+            let window_frames = std::mem::take(&mut self.logged_frames).max(1.0);
             self.intervals_line();
-            crate::submitahead::line(frames);
+            crate::submitahead::line(window_frames);
             // V3.0 (T2): allocations a frame (`BOGDY_ALLOC_COUNT=1`, log only).
-            crate::allocrate::line(frames);
-            crate::fsrfg_proxy::waitable_line(frames);
+            crate::allocrate::line(window_frames);
+            crate::fsrfg_proxy::waitable_line(window_frames);
             crate::antilag::line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
@@ -18543,9 +18694,9 @@ impl Meter {
             );
             {
                 use crate::shadow::SMALL;
-                let taken: [f64; 2] = std::array::from_fn(|i| SMALL[1 + i].swap(0, Ordering::Relaxed) as f64 / frames);
+                let taken: [f64; 2] = std::array::from_fn(|i| SMALL[1 + i].swap(0, Ordering::Relaxed) as f64 / window_frames);
                 let merge: [f64; 4] =
-                    std::array::from_fn(|i| crate::shadow::MERGE_SETTLES[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                    std::array::from_fn(|i| crate::shadow::MERGE_SETTLES[i].swap(0, Ordering::Relaxed) as f64 / window_frames);
                 tracing::debug!(
                     "small title buffers' copies (under the least size of a copy in the card's memory) alive: {} in the \
                      PC's memory; per frame: {:.0} asked for in the card's memory, {:.0} in the PC's memory only; \
@@ -18579,11 +18730,11 @@ impl Meter {
                     per_frame(6) / 1e3
                 );
             }
-            crate::made::log(frames);
-            crate::allocators::log(frames);
+            crate::made::log(window_frames);
+            crate::allocators::log(window_frames);
             {
-                let why = [0, 1, 2, 3, 4].map(|i| crate::draw::HEAP_PASS_WHY[i].swap(0, Ordering::Relaxed) as f64 / frames);
-                let freed = [0, 1].map(|i| crate::descriptor::host::FREED_SLOTS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                let why = [0, 1, 2, 3, 4].map(|i| crate::draw::HEAP_PASS_WHY[i].swap(0, Ordering::Relaxed) as f64 / window_frames);
+                let freed = [0, 1].map(|i| crate::descriptor::host::FREED_SLOTS[i].swap(0, Ordering::Relaxed) as f64 / window_frames);
                 // The sweep is a diagnostics build's (`crate::draw`'s pass).
                 #[cfg(feature = "diagnostics")]
                 let sweep = {
@@ -18632,7 +18783,7 @@ impl Meter {
                 du3 = crate::resource::DEPTH_UNORDERED[3].load(Ordering::Relaxed),
             );
             // What the list-work cuts saved this interval (empty when nothing was cut or seen).
-            let cuts = crate::emptywork::report(frames);
+            let cuts = crate::emptywork::report(window_frames);
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
                  on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
@@ -18786,7 +18937,7 @@ impl Host {
         // The swap chain's size: the window's client area in the monitor's
         // pixels (`BOGDY_SWAPCHAIN_WINDOW`, on), else the picture's. Not with
         // XeSS frame generation, which copies the picture whole.
-        let xefg_now = crate::xefg::presents();
+        let xefg_now = crate::xefg::presents_or_starting();
         let size @ [width, height] = if swap_chain_window_sized() && !xefg_now {
             let hwnd = presenter.as_ref().map(|p| p.hwnd).or_else(title_window);
             match hwnd.and_then(window_pixels) {
@@ -18800,7 +18951,28 @@ impl Host {
                              picture (BOGDY_SWAPCHAIN_WINDOW=0: the picture's size, as before)"
                         );
                     }
-                    window
+                    // Durkz-AMD: with frame generation on, a picture larger
+                    // than the window keeps its own size: the generation is
+                    // made for the swap chain and refuses inputs larger than
+                    // it (a 2560x1440 render upscaled to 3840x2160 on a
+                    // 1920x1080 screen), so it generates at the picture's
+                    // size and the system scales the result to the screen.
+                    // (Only AMD's swap chain: the layer's own pacer generates apart from it.)
+                    let by_amd = crate::fsrfg_proxy::proxy_asked() && crate::dlssfg::generation_possible_at(picture);
+                    if needs_picture_size(picture, window, by_amd) {
+                        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                        if !SAID.swap(true, Ordering::Relaxed) {
+                            tracing::info!(
+                                window = ?window,
+                                picture = ?picture,
+                                "swap chain: frame generation on and the picture larger than the window, so sized \
+                                 to the picture; frames are generated at its size and the system scales them to the screen"
+                            );
+                        }
+                        picture
+                    } else {
+                        window
+                    }
                 }
                 // Minimised or not there yet: as it is, else the picture's.
                 None => presenter.as_ref().map_or(picture, |p| [p.width, p.height]),
@@ -18846,7 +19018,7 @@ impl Host {
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(BUFFERS, width, height, format, swap_chain_flags())
+                    .ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
             };
             match resized {
                 Ok(()) => {
@@ -18926,6 +19098,10 @@ impl Host {
             let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
             };
+            // With a queue of its own for showing, what is written here is a stand-in.
+            let graphics = &self.queues[crate::queues::GRAPHICS];
+            let stand_in = crate::dlssfg::lane_stand_in(graphics, &back);
+            let (buffer, back) = (back.clone(), stand_in.unwrap_or(back));
             // Sent ahead ([`late`]) unless the frame is to be
             // read back at once (a saved or listed frame): then a list of
             // its own, one whose last flight has finished or a new one.
@@ -19035,6 +19211,8 @@ impl Host {
                     0
                 }
             };
+            crate::dlssfg::lane_copy_plain(self, graphics, &buffer);
+            drop(buffer);
             // The frame's span on the card ends behind the present's copy.
             framespan::ended(self);
             #[cfg(feature = "diagnostics")]
@@ -19056,6 +19234,7 @@ impl Host {
                 let present_t0 = std::time::Instant::now();
                 presented(p.swap_chain.Present(sync_interval, flags));
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
+                crate::dlssfg::lane_presented();
                 // V2.8 (`BOGDY_FRAME_LATENCY`, off by default).
                 wait_frame_latency();
                 // V3.0 (T2, #206): under AMD's swap chain, its waitable object taken.
@@ -19136,6 +19315,7 @@ impl Host {
                      Intel's pace the frames themselves)"
                 );
             }
+            let lane = if crate::xefg::on() { None } else { crate::dlssfg::lane_queue(&self.device) };
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
@@ -19145,18 +19325,19 @@ impl Host {
                     Quality: 0,
                 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: BUFFERS,
+                BufferCount: buffers(),
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
+            let shows_on = lane.as_ref().unwrap_or(&self.queues[crate::queues::GRAPHICS]);
             let swap_chain = if let Some(intel) =
                 crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
             {
                 intel
             } else {
                 let ours = factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                    .CreateSwapChainForHwnd(shows_on, hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?;
                 // AMD's frame generation swap chain in its place when asked
                 // for (`crate::fsrfg::wrap`, `BOGDY_FSR_FG_PROXY`); where AMD's
@@ -19245,6 +19426,11 @@ pub(crate) fn swap_chain_window_sized() -> bool {
     })
 }
 
+/// Frame generation cannot accept an input larger than its output on either axis.
+fn needs_picture_size(picture: [u32; 2], window: [u32; 2], requested: bool) -> bool {
+    requested && (picture[0] > window[0] || picture[1] > window[1])
+}
+
 /// A client area of `client` on a monitor of `monitor` (0 when unknown):
 /// at most the monitor's size; none below 64 pixels (minimised).
 fn fit_window(client: [u32; 2], monitor: [u32; 2]) -> Option<[u32; 2]> {
@@ -19288,7 +19474,18 @@ fn window_pixels(hwnd: HWND) -> Option<[u32; 2]> {
 
 #[cfg(test)]
 mod window_size_tests {
-    use super::fit_window;
+    use super::{fit_window, needs_picture_size};
+
+    #[test]
+    fn first_generation_request_sizes_for_oversized_inputs() {
+        let window = [1920, 1080];
+        assert!(needs_picture_size([3840, 2160], window, true));
+        assert!(needs_picture_size([2560, 1080], window, true));
+        assert!(needs_picture_size([1920, 1200], window, true));
+        assert!(!needs_picture_size(window, window, true));
+        assert!(!needs_picture_size([1280, 720], window, true));
+        assert!(!needs_picture_size([3840, 2160], window, false));
+    }
 
     #[test]
     fn should_keep_the_client_area_when_it_fits_the_monitor() {
@@ -19779,20 +19976,26 @@ impl Host {
     }
 
     /// V2.7 `BOGDY_IDLE_SCRATCH_FREE` (`crate::idlefree`): the fence values signalled so far on the graphics
-    /// queue, the compute queue and the copy queue.
-    pub(crate) fn fence_stamp(&self) -> [u64; 3] {
+    /// queue, the compute queue, the copy queue and the tiled copy queue (0 without one).
+    pub(crate) fn fence_stamp(&self) -> [u64; 4] {
         [
             self.signalled[0].load(Ordering::Acquire),
             self.signalled[1].load(Ordering::Acquire),
             self.copy_sent.load(Ordering::Acquire),
+            self.tiled_copies.as_ref().map_or(0, |t| t.sent.load(Ordering::Acquire)),
         ]
     }
 
-    /// The values those three fences have reached on the card ([`Host::fence_stamp`]'s order).
-    pub(crate) fn fence_completed(&self) -> [u64; 3] {
+    /// The values those fences have reached on the card ([`Host::fence_stamp`]'s order).
+    pub(crate) fn fence_completed(&self) -> [u64; 4] {
         // SAFETY: plain queries of our fences.
         unsafe {
-            [self.fences[0].GetCompletedValue(), self.fences[1].GetCompletedValue(), self.copy_fence.GetCompletedValue()]
+            [
+                self.fences[0].GetCompletedValue(),
+                self.fences[1].GetCompletedValue(),
+                self.copy_fence.GetCompletedValue(),
+                self.tiled_copies.as_ref().map_or(0, |t| t.fence.GetCompletedValue()),
+            ]
         }
     }
 
@@ -20455,7 +20658,12 @@ pub fn window_input(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lp
 }
 
 /// A window of the given client size, owned by its own message thread.
-fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
+#[cfg(test)]
+pub(crate) fn graphics_queue(host: &Host) -> &ID3D12CommandQueue {
+    &host.queues[crate::queues::GRAPHICS]
+}
+
+pub(crate) fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("bogdy-window".into())

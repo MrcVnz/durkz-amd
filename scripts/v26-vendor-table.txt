@@ -184,10 +184,16 @@ BOGDY_WRITE_SCHEMA|ALL|off (test tool: cargo test -p bogdy-hle schema writes scr
 BOGDY_SETTINGS_SINGLE_SOURCE|ALL|on (V3.0: settings.ini decides, old variables are suggestions, VICTORY_FORCE_<KEY> forces; 0 = V2.8 rule; kept in the identity: the file's screen-effect rows are shader identity)|identity
 BOGDY_FSR_FG_GENERATED|AMD|1 (T7, candidate C: frames FSR is asked for per real frame, 1-3, checked at run time and back to 1 if refused; in A and B only a settings row)|runtime
 BOGDY_FG_OWN_MULTI|AMD|off (T7, candidate C: the engine's own 3x/4x over FSR's 2x; in A and B only a settings row)|runtime
-BOGDY_FG_OWN_MULTI_MIN_FPS|AMD|40 (T7, candidate C; V3.1 T6 lowered from 50: least base fps for the own 3x/4x, else 2x; in A and B only a settings row)|runtime
+BOGDY_FG_KEEP|AMD|0 (Durkz-AMD: that many times two frames past 2x and what they were made from are kept on disk)|runtime
+BOGDY_FG_SHOW_QUEUE|AMD|1 (Durkz-AMD: the layer's own pacer shows its pictures on a queue apart; 0: the graphics queue)|runtime
+BOGDY_FG_OWN_MULTI_MIN_FPS|AMD|30 (ENV_AMD.ps1: 20 with frame_generator = bogdy; T7, candidate C; V3.1 T6 lowered from 50: least base fps for the own 3x/4x, else 2x; in A and B only a settings row)|runtime
 BOGDY_FG_BASE_CAP|AMD|auto (Durkz-AMD: with the layer's FSR frame generation on, the title's tick is held to 97 % of the refresh over (generated + 1), 80 fps at 165 Hz 2x, so twice the base stays under the display's top for driver flip metering; a number = that base fps, 30-240; 0/off = none)|runtime
 BOGDY_CORE_V3|ALL|off (T8, experimental since the V3.0 final; 1 = one budget, bounded texture cache by idle time, lists never sent evicted; unset/0 = the V2.8/T1 core)|runtime
 BOGDY_CORE_V3_PIPELINES|ALL|off (T8, B and C: 1 = preload only the pipelines drawn before, with the core on; in A only a settings row)|runtime
 BOGDY_CORE_V3_QUARANTINE|ALL|on with the core (T8, B and C: what waits for a title list kept open and unsent is evicted, made resident again if sent; 0 = held as T1)|runtime
 BOGDY_CORE_V3_QUARANTINE_AFTER|ALL|512 (T8, B and C: submissions before the quarantine; 0 = never)|runtime
 BOGDY_INDIRECT_SPLIT_V30|ALL|on (V3.0; 0/off = the trail map and the two scattering programs run as the title made them, as V2.7, not in parts; an A/B for #323/#342)|runtime
+BOGDY_CORE_THREADS_SUBMIT|AMD|off (opt-in: 1 = with BOGDY_CORE_THREADS=main, bogdy-submit-ahead gets a core of its own, kept free of the layer's other threads)|runtime
+BOGDY_PRESENT_AHEAD|ALL|off (opt-in: 1 = the title's present goes in submit ahead's line, at most one waiting; not with frame generation)|runtime
+BOGDY_SUBMIT_AHEAD_SPLIT|ALL|on with BOGDY_SEND_AS_PREPARED (submit ahead's calls are split as send as prepared does; 0 = off)|runtime
+BOGDY_TILED_COPY_QUEUE|ALL|off (opt-in: 1 = copies that wait for tile mappings go on a copy queue of their own, so the fed heap's do not wait with them)|runtime

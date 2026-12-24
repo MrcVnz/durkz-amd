@@ -56,6 +56,12 @@ use crate::host::{HostList, host};
 mod objdirect;
 
 /// `BOGDY_OBJECT_DIRECT`'s line with the frame line, when in use.
+/// Durkz-AMD: releases the direct copies' buffers past their grace
+/// (`objdirect::graves_sweep`); once a second, from the host's sweep.
+pub(crate) fn object_direct_graves_sweep() {
+    objdirect::graves_sweep();
+}
+
 pub(crate) fn object_direct_line(frames: f64) {
     objdirect::line(frames);
 }
@@ -1986,6 +1992,10 @@ impl Drop for Shadow {
         if self.uploaded.is_some() {
             UPLOADED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
             UPLOADED_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+            // Durkz-AMD: a direct copy's own buffer outlives it (`objdirect::bury`).
+            if self.object_direct.is_some() {
+                objdirect::bury(&self.buffer, self.len.next_multiple_of(1 << 16));
+            }
         } else if self.fed {
             // Not among the copies of memory the GPU owns.
         } else if self.owned {
@@ -2741,11 +2751,11 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
-        // `BOGDY_OBJECT_DIRECT=1` (opt-in, default off): in card memory the CPU
+        // `BOGDY_OBJECT_DIRECT` (Durkz-AMD: on for AMD): in card memory the CPU
         // maps, written in place at first use and closes ([`objdirect`]); else, or where it
         // cannot be made, as before.
         let direct = if crate::bufobj::direct_wanted() {
-            host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true).filter(|(_, map)| !map.is_null())
+            objdirect::mapped_buffer(size)
         } else {
             None
         };

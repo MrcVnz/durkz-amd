@@ -676,4 +676,67 @@ mod tests {
         assert!(unfit_frame(size, render, size, render, [1280, 720], render, size, size).is_some());
         assert!(unfit_frame(size, render, size, render, render, [1712, 720], size, size).is_some());
     }
+
+    // The engine's own frames need FSR's middle one without AMD's swap chain: which version makes it, and what it costs.
+    // `BOGDY_FSR_PATH` names the folder of the runtime.
+    #[test]
+    #[ignore = "requires an RX 9000 and the FidelityFX runtime"]
+    fn fsr_4_generates_without_amds_swap_chain() {
+        use super::*;
+        use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+        const SIZE: [u32; 2] = [2560, 1440];
+        const RENDER: [u32; 2] = [1968, 1104];
+        let host = crate::host::host().expect("a D3D12 device");
+        println!("{}", ffx::prepare().expect("the runtime"));
+        let format = DXGI_FORMAT_R10G10B10A2_UNORM;
+        let context = Context::make(SIZE, format, RENDER, flags(true, false, false, format)).expect("a context");
+        println!("frame generation runs {}", context.provider);
+        assert!(context.provider.starts_with('4'), "not FSR 4's: {}", context.provider);
+        let made = |[w, h]: [u32; 2], format, state| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(w),
+                Height: h,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            crate::dlssfg::texture(&desc, state).unwrap()
+        };
+        let npsr = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let (picture, output) = (made(SIZE, format, npsr), made(SIZE, format, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        let (depth, vectors) = (made(RENDER, DXGI_FORMAT_R32_FLOAT, npsr), made(RENDER, DXGI_FORMAT_R16G16_FLOAT, npsr));
+        // SAFETY: a queue and lists of the test's own, waited for before anything is let go.
+        unsafe {
+            let queue: ID3D12CommandQueue = host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
+            let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            let mut times = Vec::new();
+            for k in 1..=40u64 {
+                let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                let list: ID3D12GraphicsCommandList =
+                    host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                let written = context
+                    .generate(&list, &Frame {
+                        swap_chain: std::ptr::null_mut(), depth: &depth, vectors: &vectors, picture: &picture,
+                        output: Some(&output), extra_outputs: &[], size: SIZE, rect: [0, 0, 2560, 1440], format, render: RENDER,
+                        jitter: [0.0; 2], vectors_scale: [1.0; 2], planes: [f32::MAX, 0.1], fov: 0.9, frame_ms: 33.0, reset: k == 1,
+                        position: [0.0; 3], up: [0.0, 1.0, 0.0], right: [1.0, 0.0, 0.0], forward: [0.0, 0.0, 1.0], hudless: None,
+                    })
+                    .unwrap_or_else(|e| panic!("frame {k}: {e}"));
+                assert_eq!(written, 1);
+                list.Close().unwrap();
+                let began = std::time::Instant::now();
+                queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).unwrap())]);
+                queue.Signal(&fence, k).unwrap();
+                fence.SetEventOnCompletion(k, windows::Win32::Foundation::HANDLE::default()).unwrap();
+                times.push(began.elapsed().as_secs_f64() * 1e3);
+                host.device.GetDeviceRemovedReason().unwrap();
+            }
+            times.sort_by(f64::total_cmp);
+            println!("a generated 1440p frame: {:.2} ms (median, with its submission)", times[20]);
+        }
+    }
 }

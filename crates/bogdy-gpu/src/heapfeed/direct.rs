@@ -58,7 +58,11 @@ use std::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Relaxed, Orderin
 
 /// Bytes of a stripe: the heap's title range is cut into stripes of this
 /// size from address 0.
-const SPAN: usize = 64 << 10;
+/// Durkz-AMD: 4 KiB (upstream 64): a stripe seen by a submission in flight
+/// or with a copy pending queues every write into it, and at 64 KiB the
+/// heavy city queued 1400 to 2300 ranges a frame (80 to 86 % in place, the
+/// graphics queue then waiting on the copy queue); at 4 KiB 94 %.
+pub(super) const SPAN: usize = 4 << 10;
 
 /// `BOGDY_HEAP_DIRECT` (unset: on for an AMD card only; `1|on|true` on any
 /// card; `0|off|false|no` off): whether the fed heap is requested in

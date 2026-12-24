@@ -572,7 +572,7 @@ pub(crate) fn line() {
     }
     let waits = WAITS.swap(0, Relaxed);
     let waited = WAITED_US.swap(0, Relaxed);
-    tracing::debug!(
+    tracing::info!(
         "Anti-Lag 2 since the last line: {} waits before a game tick, {:.2} ms on average, the longest {:.1} ms; frame ends {} and frame generation types {} signalled; calls refused {}",
         waits,
         waited as f64 / 1e3 / waits.max(1) as f64,

@@ -1,4 +1,4 @@
-//! `BOGDY_OBJECT_DIRECT=1` (opt-in, default off; upstream #5707, after Nipeno's
+//! `BOGDY_OBJECT_DIRECT` (upstream #5707, opt-in, after Nipeno's
 //! `RicerBoy/DropItLikeItsHot#289` design): a buffer object's copy in card
 //! memory the CPU maps (`Shadow::uploaded_copy`), and the whole object
 //! written there in place at first use and at a write lock's close, where
@@ -28,8 +28,12 @@
 //! `SFENCE` on x86-64 (cheaper than a full `SeqCst` fence); other
 //! architectures keep the `SeqCst` fence.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 use super::{OWNED_SENDS, Shadow};
 
@@ -216,6 +220,77 @@ pub(crate) mod check {
     }
 }
 
+/// Durkz-AMD: a direct copy's buffer kept past its copy's drop. A copy
+/// written in place is a committed buffer of its own, so a late GPU read of
+/// it (two runs: a DRED page fault in a freed "buffer object, uploaded"
+/// resource, after the copy's submissions and the retire hold) faults where
+/// the queued path's reused slab range is still mapped. The buffer goes
+/// only once both [`GRACE`] and [`GRACE_SUBMISSIONS`] more finished
+/// submissions have passed.
+struct Grave {
+    _buffer: ID3D12Resource,
+    at: Instant,
+    after: u64,
+    bytes: u64,
+}
+
+/// How long a direct copy's buffer outlives its copy at least.
+const GRACE: Duration = Duration::from_secs(4);
+/// And how many more submissions must have finished first.
+const GRACE_SUBMISSIONS: u64 = 256;
+
+// Charge committed sizes from allocation through the end of the grace period.
+// Counting live buffers too bounds the queue even if every object drops at once.
+const DIRECT_LIMIT: u64 = 256 << 20;
+static RESERVED: AtomicU64 = AtomicU64::new(0);
+
+fn try_charge(used: &AtomicU64, bytes: u64) -> bool {
+    used.fetch_update(Relaxed, Relaxed, |n| n.checked_add(bytes).filter(|&total| total <= DIRECT_LIMIT)).is_ok()
+}
+
+pub(super) fn mapped_buffer(bytes: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    let host = super::host()?;
+    if crate::cardmem::pressure_level() > 0 || !try_charge(&RESERVED, bytes) {
+        return None;
+    }
+    let mapped = host.card_mapped_buffer_as(crate::hostmem::Pool::Copies, bytes, true).filter(|(_, map)| !map.is_null());
+    if mapped.is_none() {
+        RESERVED.fetch_sub(bytes, Relaxed);
+    }
+    mapped
+}
+
+static GRAVES: Mutex<VecDeque<Grave>> = Mutex::new(VecDeque::new());
+/// Buried buffers now, and their bytes.
+static BURIED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// A direct copy is dropped (`impl Drop for Shadow`): its buffer is kept
+/// alive until [`graves_sweep`] finds it past its grace.
+pub(super) fn bury(buffer: &ID3D12Resource, bytes: u64) {
+    let grave = Grave { _buffer: buffer.clone(), at: Instant::now(), after: crate::host::started() + GRACE_SUBMISSIONS, bytes };
+    BURIED[0].fetch_add(1, Relaxed);
+    BURIED[1].fetch_add(bytes, Relaxed);
+    GRAVES.lock().unwrap_or_else(|e| e.into_inner()).push_back(grave);
+}
+
+/// Once a second, before a submission (`crate::host`'s sweep): the buffers
+/// past their grace are released, outside the lock.
+pub(super) fn graves_sweep() {
+    let finished = crate::host::finished();
+    let gone: Vec<Grave> = {
+        let mut graves = GRAVES.lock().unwrap_or_else(|e| e.into_inner());
+        let due = graves.iter().take_while(|g| g.at.elapsed() >= GRACE && finished >= g.after).count();
+        graves.drain(..due).collect()
+    };
+    for g in gone {
+        BURIED[0].fetch_sub(1, Relaxed);
+        let bytes = g.bytes;
+        BURIED[1].fetch_sub(bytes, Relaxed);
+        drop(g);
+        RESERVED.fetch_sub(bytes, Relaxed);
+    }
+}
+
 /// `BOGDY_OBJECT_DIRECT`'s line with the frame line, when in use.
 pub(crate) fn line(frames: f64) {
     if !crate::bufobj::direct_wanted() {
@@ -227,18 +302,32 @@ pub(crate) fn line(frames: f64) {
     let all = c[0] + c[2];
     tracing::info!(
         "buffer objects written in place at their closes (BOGDY_OBJECT_DIRECT=1) per frame: {:.1} ({:.2} MB); queued \
-         instead, an upload pending or a submission in flight saw it {:.1} ({:.2} MB); {:.1} % in place",
+         instead, an upload pending or a submission in flight saw it {:.1} ({:.2} MB); {:.1} % in place; buffers kept \
+         past their copy's drop {} ({:.1} MB)",
         c[0] as f64 / frames,
         c[1] as f64 / 1e6 / frames,
         c[2] as f64 / frames,
         c[3] as f64 / 1e6 / frames,
         if all == 0 { 0.0 } else { 100.0 * c[0] as f64 / all as f64 },
+        BURIED[0].load(Relaxed),
+        BURIED[1].load(Relaxed) as f64 / 1e6,
     );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_budget_rejects_overflow_and_reuses_released_bytes() {
+        let used = AtomicU64::new(0);
+        assert!(try_charge(&used, DIRECT_LIMIT));
+        assert!(!try_charge(&used, 1));
+        assert!(!try_charge(&used, u64::MAX));
+        used.fetch_sub(65536, Relaxed);
+        assert!(try_charge(&used, 65536));
+        assert_eq!(used.load(Relaxed), DIRECT_LIMIT);
+    }
 
     #[test]
     fn mapped_first_write_serializes_closes_and_marks_the_next_cut() {

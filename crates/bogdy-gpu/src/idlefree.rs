@@ -30,11 +30,11 @@ pub(crate) const IDLE_MS: u64 = 10_000;
 const LOOK_MS: u64 = 1_000;
 
 /// When something was given back and the host fence values signalled by then: graphics queue, compute queue,
-/// copy queue (`crate::host::Host::fence_stamp`). All zero when the switch is off (never looked at then).
+/// copy queue, tiled copy queue (`crate::host::Host::fence_stamp`). All zero when the switch is off (never looked at then).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stamp {
     pub(crate) ms: u64,
-    pub(crate) fences: [u64; 3],
+    pub(crate) fences: [u64; 4],
 }
 
 /// Whether `v` turns the switch on (`1`, `on`, `true`, `yes`).
@@ -87,7 +87,7 @@ pub(crate) fn on() -> bool {
 pub(crate) fn stamp() -> Stamp {
     Stamp {
         ms: crate::host::now_ms(),
-        fences: crate::host::host().map_or([u64::MAX; 3], |h| h.fence_stamp()),
+        fences: crate::host::host().map_or([u64::MAX; 4], |h| h.fence_stamp()),
     }
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn stamp() -> Stamp {
 /// waited [`IDLE_MS`] or more and the card has run, on every queue, all that was signalled when it was given
 /// back. A stamp of zeros (given back with the switch off) waits like any other: its fences are passed but its
 /// time is the run's start, so it goes only after the run's first [`IDLE_MS`].
-pub(crate) fn may_go(stamp: &Stamp, now_ms: u64, completed: &[u64; 3]) -> bool {
+pub(crate) fn may_go(stamp: &Stamp, now_ms: u64, completed: &[u64; 4]) -> bool {
     now_ms.saturating_sub(stamp.ms) >= IDLE_MS
         && stamp
             .fences
@@ -209,9 +209,9 @@ mod tests {
     fn should_free_only_after_the_idle_time_and_every_fence() {
         let s = Stamp {
             ms: 1_000,
-            fences: [10, 20, 30],
+            fences: [10, 20, 30, 40],
         };
-        let done = [10, 20, 30];
+        let done = [10, 20, 30, 40];
         assert!(
             !may_go(&s, 1_000 + IDLE_MS - 1, &done),
             "not idle long enough"
@@ -226,9 +226,9 @@ mod tests {
             );
         }
         // A clock read before the stamp (another thread stamped after the look) never frees.
-        assert!(!may_go(&s, 0, &[u64::MAX; 3]));
+        assert!(!may_go(&s, 0, &[u64::MAX; 4]));
         // A device removed reads every fence at u64::MAX: idle things may go.
-        assert!(may_go(&s, 1_000 + IDLE_MS, &[u64::MAX; 3]));
+        assert!(may_go(&s, 1_000 + IDLE_MS, &[u64::MAX; 4]));
     }
 
     #[test]

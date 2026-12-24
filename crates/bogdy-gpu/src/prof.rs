@@ -20,6 +20,9 @@
 //! - The sampler runs above the title's priority so that a thread it has stopped is never kept
 //!   stopped by it being preempted; it sleeps almost all the time (a few percent of one core).
 //!
+//! `BOGDY_PROFILE=stalls` samples only while a frame of the title has taken more than 50 ms: what the
+//! blocks then say is what the title waited for in its hitches, and between them nothing is stopped.
+//!
 //! Every 30 s one log block with the shares by thread class and module, the top places, the top waits
 //! with their call sites and the busiest threads; at the end the same for the whole run; and the whole
 //! counts as a tab-separated file beside the log (`<log>.profile.tsv`).
@@ -30,8 +33,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Mutex, Once};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use agg::{Agg, Kind, Loc, Module, Names, Overhead, State, ThreadFacts};
@@ -61,6 +64,8 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static DONE: AtomicBool = AtomicBool::new(false);
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
+/// When the title's last frame ended, in milliseconds of [`clock_ms`]; 0: none yet.
+static LAST_FRAME: AtomicU64 = AtomicU64::new(0);
 /// How many title images are registered (the sampler looks again when it changes).
 static IMAGES_SEEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -109,6 +114,13 @@ pub fn forget_image(base: usize) {
 #[inline]
 pub fn enabled() -> bool {
     ENABLED.load(Relaxed)
+}
+
+/// Detailed submit timing follows the sampler session, including shutdown.
+#[cfg(feature = "diagnostics")]
+#[inline]
+pub(crate) fn sampling() -> bool {
+    enabled() && !STOP.load(Relaxed)
 }
 
 /// Called once by the title's main thread before its entry point: reads the switches and starts the
@@ -167,21 +179,51 @@ fn env_number(name: &str, default: u64, least: u64, most: u64) -> u64 {
     }
 }
 
+/// Durkz-AMD (local dev tooling): whether a flag file `name` sits beside the
+/// exe, for a launcher that passes no environment.
+pub(crate) fn beside(name: &str) -> bool {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).is_some_and(|flag| flag.is_file())
+}
+
+fn clock_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// The title ended a frame.
+#[inline]
+pub(crate) fn frame() {
+    if enabled() {
+        LAST_FRAME.store(clock_ms(), Relaxed);
+    }
+}
+
+/// Whether a frame at `last` (0: none yet) is so long ago at `now` that the title stands still: past the longest
+/// even frame of a heavy place, and not a loading screen.
+fn stalled(last: u64, now: u64) -> bool {
+    last != 0 && (50..1500).contains(&now.saturating_sub(last))
+}
+
 /// Starts the sampler if `BOGDY_PROFILE` is on (once).
 pub fn start() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        if !bogdy_core::switch::on("BOGDY_PROFILE") {
+        // Durkz-AMD: a launcher that runs the exe directly passes no
+        // environment, so an empty `profile.on` beside the exe also turns it on.
+        let stalls = std::env::var("BOGDY_PROFILE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("stalls"));
+        if !stalls && !bogdy_core::switch::on("BOGDY_PROFILE") && !beside("profile.on") {
             return;
         }
         let config = Config {
             interval: Duration::from_micros(env_number("BOGDY_PROFILE_US", 1000, 200, 20_000)),
             hot: env_number("BOGDY_PROFILE_THREADS", 8, 1, 32) as usize,
             tsv: tsv_path(),
+            stalls,
         };
         tracing::info!(
             interval_us = config.interval.as_micros() as u64,
             busiest_threads = config.hot,
+            only_long_frames = stalls,
             file = %config.tsv.display(),
             "profile: sampling the busiest threads (BOGDY_PROFILE); a report every 30 s, the whole run's counts in the file"
         );
@@ -216,6 +258,8 @@ struct Config {
     interval: Duration,
     hot: usize,
     tsv: PathBuf,
+    /// Sample only while a frame of the title takes long ([`stalled`]).
+    stalls: bool,
 }
 
 /// A thread the sampler can look at.
@@ -304,11 +348,13 @@ impl Sampler {
             if STOP.load(Relaxed) {
                 break;
             }
-            if now.duration_since(refreshed) >= REFRESH {
+            if now.duration_since(refreshed) >= if self.config.stalls { REFRESH * 4 } else { REFRESH } {
                 refreshed = now;
                 self.refresh(&mut last_process_cycles);
             }
-            self.tick();
+            if !self.config.stalls || stalled(LAST_FRAME.load(Relaxed), clock_ms()) {
+                self.tick();
+            }
             if now.duration_since(reported) >= REPORT {
                 let secs = now.duration_since(reported).as_secs_f64();
                 reported = now;
@@ -830,6 +876,15 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_is_a_stall_only_while_it_is_long_and_no_loading_screen() {
+        assert!(!stalled(0, 90), "no frame yet");
+        assert!(!stalled(1000, 1049));
+        assert!(stalled(1000, 1050) && stalled(1000, 2400));
+        assert!(!stalled(1000, 9000), "a loading screen");
+        assert!(!stalled(1000, 999), "a frame that ended since");
+    }
+
+    #[test]
     fn the_context_given_to_get_thread_context_is_16_byte_aligned() {
         // GetThreadContext fails with ERROR_NOACCESS (998) on x64 when its CONTEXT is not on a 16-byte
         // boundary (docs/v2.7/REGRESSION_TESTS.md, section 8): the old code sampled nothing because of it.
@@ -893,7 +948,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
 
         let mut s = Sampler {
-            config: Config { interval: Duration::from_millis(1), hot: 8, tsv: PathBuf::new() },
+            config: Config { interval: Duration::from_millis(1), hot: 8, tsv: PathBuf::new(), stalls: false },
             names: Names::default(),
             ranges: Vec::new(),
             modules_read: None,
