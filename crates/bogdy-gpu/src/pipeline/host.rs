@@ -43,7 +43,6 @@ pub(crate) struct GraphicsState {
     /// (118-120), which the host has as 24-bit (`crate::resource::pc_format`).
     dsv_was_d16: bool,
     samples: DXGI_SAMPLE_DESC,
-    described: OnceLock<Box<str>>,
 }
 
 impl Default for GraphicsState {
@@ -99,7 +98,6 @@ impl Default for GraphicsState {
                 Count: 1,
                 Quality: 0,
             },
-            described: OnceLock::new(),
         }
     }
 }
@@ -293,9 +291,6 @@ impl GraphicsState {
     /// # Safety
     /// `at` points at a whole subobject of type `kind`.
     pub(crate) unsafe fn read(&mut self, kind: u32, at: *const u8) -> bool {
-        // Invalidate before reading or returning early so a caller's failed
-        // or partial update can never leave a stale cached description.
-        self.described.take();
         // SAFETY: the caller passes a whole subobject.
         unsafe {
             let data = at.add(4);
@@ -376,14 +371,11 @@ impl GraphicsState {
 
     /// Everything the state holds, as text: part of a pipeline's name in
     /// its blob on disk and of the key a title pipeline has across runs.
-    /// Cached across calls for the current state.
-    pub(crate) fn describe(&self) -> &str {
-        self.described.get_or_init(|| self.format_description().into_boxed_str())
-    }
-
-    fn format_description(&self) -> String {
+    /// Not kept: some two kilobytes for each of the title's pipelines came to
+    /// over 500 MB of the PC's memory, for a text asked for once or twice.
+    pub(crate) fn describe(&self) -> String {
         use std::fmt::Write as _;
-        let mut out = String::with_capacity(512);
+        let mut out = String::with_capacity(2048);
         let bounds = if self.depth_bounds { " depth-bounds" } else { "" };
         let _ = write!(
             out,
@@ -1425,7 +1417,7 @@ impl HostPipeline {
         let state: Cow<'_, str> = if quad {
             Cow::Owned(format!("{} quad mask", g.describe()))
         } else {
-            Cow::Borrowed(g.describe())
+            Cow::Owned(g.describe())
         };
         if mesh.is_some() {
             // V3.1 (`BOGDY_MESH_CONSERVATIVE`): conservative raster taken out of a mesh
@@ -2506,9 +2498,7 @@ mod tests {
 
         push_input(&mut custom, "TEXCOORD", 1, DXGI_FORMAT_R16G16_FLOAT, 1, 12);
         push_input(&mut custom, "COLOR\"SPECIAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 24);
-        custom.described.take();
         assert_eq!(custom.describe(), custom.describe_legacy());
-        assert_eq!(custom.describe().as_ptr(), custom.describe().as_ptr());
     }
 
     #[test]
@@ -2549,7 +2539,6 @@ mod tests {
         let after_inputs = state.describe().to_owned();
         assert_ne!(after_inputs, after_depth);
         assert_eq!(after_inputs, state.describe_legacy());
-        assert_eq!(state.describe().as_ptr(), state.describe().as_ptr());
     }
 
     #[test]

@@ -131,7 +131,7 @@ fn lighting_first(r: &Ring, slot: usize) {
 /// phase's job is pushed, else 0.
 extern "system" fn queue_room(lock: usize, slot: usize) {
     let Some(r) = RING.get() else { return };
-    if r.lighting_first {
+    if bogdy_gpu::ab("lighting", r.lighting_first) {
         lighting_first(r, slot);
     }
     // SAFETY: the title's count of queued entries, under its lock.

@@ -78,6 +78,11 @@ const SPARE_IDLE_MS: u64 = 5_000;
 /// free, about 90 MB back to the texture streamer, fps unchanged (#5692).
 const FIXED_TILE_HEAP: u64 = 4 << 20;
 
+/// A heap's size for [`Kind::Upload`], the largest piece's. Windows makes one heap or buffer of a process at a time,
+/// whichever thread asks: the 60 to 100 ms a heap of 128 MiB took in the title held up every buffer of the frame, even
+/// with the heap made on a thread of its own. These take about a quarter, and empty (and go back) sooner.
+const UPLOAD_HEAP: u64 = MOST;
+
 /// Where a buffer's memory is and how it is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -150,7 +155,8 @@ fn selected_heap_size(kind: Kind, automatic: impl FnOnce() -> u64, card: Option<
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
         Kind::Zeroed => ZEROED_HEAP,
         Kind::Card => card.unwrap_or_else(automatic),
-        Kind::Upload | Kind::ReadBack | Kind::Shared => automatic(),
+        Kind::Upload => UPLOAD_HEAP,
+        Kind::ReadBack | Kind::Shared => automatic(),
     }
 }
 
@@ -399,7 +405,11 @@ static GROWTH: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
 // It is independent of the texture arena, which itself needs upload heaps.
 static UPLOAD_GROWTH: crate::refill::Refill = crate::refill::Refill::new();
 const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-const UPLOAD_LIMIT: usize = 8;
+/// Empty upload heaps kept at the most, and those the idle trim leaves.
+const UPLOAD_LIMIT: usize = 32;
+const UPLOAD_KEEP: usize = 4;
+/// Upload heaps' worth of room below which the next heap is made ahead.
+const UPLOAD_AHEAD: u64 = 3;
 /// Long enough to outlast the pause between two bursts: at 10 s a drive through the city let a heap go and made it
 /// again every 10 to 20 s, 70 to 100 ms each time while the frame waited. Memory pressure still frees them at once.
 const UPLOAD_IDLE_MS: u64 = 120_000;
@@ -407,7 +417,17 @@ static PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 fn needs_room(pool: &Pool) -> bool {
     pool.growth == Growth::Ready && !PRESSURE.load(Ordering::Relaxed)
-        && pool.heaps.iter().flatten().flat_map(|h| h.free.values()).map(|n| n / MOST).sum::<u64>() < 2
+        // (Asked at every take: heaps without that much free are passed over.)
+        && pool.heaps.iter().flatten().filter(|h| h.free_bytes >= MOST).flat_map(|h| h.free.values()).map(|n| n / MOST).sum::<u64>() < UPLOAD_AHEAD
+}
+
+/// Upload buffers committed on their own because no heap had room and one was on its way.
+static NOT_WAITED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether an upload buffer without room goes without a heap (committed, a fraction of a millisecond) while the worker
+/// makes the next one: a heap of 128 MiB took 60 to 100 ms, and a frame of the title waited for it.
+fn goes_without(kind: Kind, one: bool, growth: Growth, pressure: bool) -> bool {
+    one && kind == Kind::Upload && growth == Growth::Ready && !pressure
 }
 
 fn request_growth(device: &ID3D12Device) {
@@ -418,10 +438,13 @@ fn request_growth(device: &ID3D12Device) {
         let device = device.clone();
         let work = move || {
             while rx.recv().is_ok() {
-                let Some(_growth) = UPLOAD_GROWTH.begin(UPLOAD_WAIT) else { continue };
-                let needed = needs_room(&pools()[Kind::Upload as usize]);
-                if needed {
-                    let _ = grow(&device, Kind::Upload, 0);
+                // (As many as are missing, each with its own turn, so that others' creations go between.)
+                for _ in 0..=UPLOAD_AHEAD {
+                    let Some(_growth) = UPLOAD_GROWTH.begin(UPLOAD_WAIT) else { break };
+                    let needed = needs_room(&pools()[Kind::Upload as usize]);
+                    if !needed || grow(&device, Kind::Upload, 0).is_none() {
+                        break;
+                    }
                 }
             }
         };
@@ -439,7 +462,7 @@ fn premake_room(used: u64, target: u64, size: u64) -> bool {
 }
 
 /// Upload heaps the premake keeps from the idle trim: the number it made.
-/// 0 (the switch off): the trim keeps the two empty ones it always kept.
+/// 0 (the switch off): the trim keeps [`UPLOAD_KEEP`].
 static UPLOAD_FLOOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// `BOGDY_PREMAKE_HEAPS` (AMD, opt-in; [`crate::perf_flags::premake_heaps_for`]):
@@ -587,10 +610,10 @@ fn budget_event_switch(value: Option<&str>) -> bool {
 }
 
 /// Whether an empty upload heap goes: under memory pressure, or when more than
-/// `keep` stay empty (two, or the premade ones: [`UPLOAD_FLOOR`]) and this one
+/// `keep` stay empty ([`UPLOAD_KEEP`], or the premade ones: [`UPLOAD_FLOOR`]) and this one
 /// has been for [`UPLOAD_IDLE_MS`].
 fn trim_upload(empty: usize, keep: usize, since: Option<u64>, now: u64, pressure: bool) -> bool {
-    pressure || (empty > keep.max(2) && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
+    pressure || (empty > keep.max(UPLOAD_KEEP) && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
 }
 
 /// Trim one cold spare per tick, or all empty uploads under memory pressure.
@@ -816,6 +839,7 @@ fn retire_returned(kind: Kind, released: Option<Heap>) {
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let one = crate::perf_flags::heap_grow_one();
+    let without = std::cell::Cell::new(false);
     // Some(None) is a refusal, not a request for more space.
     let available = || {
         let mut pools = pools();
@@ -840,8 +864,12 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             h.free_bytes -= len;
             h.empty_since = None;
             let result = (h.heap.clone(), i, at);
-            let ahead = one && kind == Kind::Upload && len >= MOST / 2 && needs_room(pool);
+            let ahead = one && kind == Kind::Upload && needs_room(pool);
             return Some(Some((result, ahead)));
+        }
+        if goes_without(kind, one, pool.growth, PRESSURE.load(Ordering::Relaxed)) {
+            without.set(true);
+            return Some(None);
         }
         (pool.growth != Growth::Ready && !pool.growth.allowed(crate::host::now_ms())).then_some(None)
     };
@@ -850,7 +878,12 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         let ahead = one && kind == Kind::Upload && len >= MOST / 2 && heap_size_of(kind) - len < 2 * MOST;
         Some((made, ahead))
     };
-    let (piece, ahead) = take_or_grow(kind, one, available, make)?;
+    let taken = take_or_grow(kind, one, available, make);
+    if without.get() {
+        NOT_WAITED.fetch_add(1, Ordering::Relaxed);
+        request_growth(device);
+    }
+    let (piece, ahead) = taken?;
     if ahead {
         request_growth(device);
     }
@@ -868,7 +901,10 @@ static ROOM_ON_RECHECK: AtomicU64 = AtomicU64::new(0);
 
 /// [`ROOM_ON_RECHECK`] for the closing line; `None` with `BOGDY_HEAP_GROW_ONE` off.
 pub(crate) fn recheck_text() -> Option<String> {
-    crate::perf_flags::heap_grow_one().then(|| recheck_text_of(ROOM_ON_RECHECK.load(Ordering::Relaxed)))
+    crate::perf_flags::heap_grow_one().then(|| {
+        let not_waited = NOT_WAITED.load(Ordering::Relaxed);
+        recheck_text_of(ROOM_ON_RECHECK.load(Ordering::Relaxed)) + &format!(", upload buffers that did not wait for a heap: {not_waited}")
+    })
 }
 
 fn recheck_text_of(found: u64) -> String {
@@ -1336,21 +1372,113 @@ mod tests {
     }
 
     #[test]
+    fn an_upload_without_room_waits_for_a_heap_only_under_pressure_or_after_a_failure() {
+        assert!(goes_without(Kind::Upload, true, Growth::Ready, false));
+        assert!(!goes_without(Kind::Upload, true, Growth::Ready, true));
+        assert!(!goes_without(Kind::Upload, true, Growth::RetryAfter(5), false));
+        assert!(!goes_without(Kind::Upload, false, Growth::Ready, false));
+        assert!(!goes_without(Kind::Shared, true, Growth::Ready, false));
+    }
+
+    /// What a thread that needs upload memory waits: for a heap, for a buffer of its own, and for that while another
+    /// thread makes a heap. Printed, for looking at.
+    #[test]
+    #[ignore = "requires a D3D12 adapter"]
+    fn measure_upload_heaps_against_buffers_of_their_own() {
+        let device = &crate::host::host().expect("a D3D12 device").device;
+        let heap_of = |mb: u64, flags| {
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: mb << 20,
+                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
+                Alignment: 0,
+                Flags: flags,
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: plain creation.
+            unsafe { device.CreateHeap(&desc, &mut heap) }.unwrap();
+            heap.unwrap()
+        };
+        let own = |kb: u64| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: kb << 10,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let place = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() };
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: plain creation.
+            unsafe {
+                device.CreateCommittedResource(&place, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, None, &mut made)
+            }
+            .unwrap();
+            made.unwrap()
+        };
+        let times = |n: usize, f: &dyn Fn()| {
+            let mut ms: Vec<f64> = (0..n)
+                .map(|_| {
+                    let began = std::time::Instant::now();
+                    f();
+                    began.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            format!("median {:.2} ms, most {:.2}", ms[n / 2], ms[n - 1])
+        };
+        let buffers = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+        let as_is = D3D12_HEAP_FLAGS(buffers.0 | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED.0);
+        // (Kept until the end of a round: memory that was just given back is quick to get again.)
+        for round in 0..2 {
+            for (name, flags) in [("not zeroed", as_is), ("zeroed", buffers)] {
+                for (mb, n) in [(128, 10), (32, 20)] {
+                    let kept = std::cell::RefCell::new(Vec::new());
+                    println!("round {round}, new heaps of {mb} MiB, {name}: {}", times(n, &|| kept.borrow_mut().push(heap_of(mb, flags))));
+                }
+            }
+        }
+        for kb in [64, 1024, 8192, 32768] {
+            println!("a buffer of {kb} KiB: {}", times(40, &|| drop(own(kb))));
+        }
+        for (name, flags) in [("not zeroed", as_is), ("zeroed", buffers), ("not zeroed", as_is), ("zeroed", buffers)] {
+            let done = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let kept: Vec<_> = (0..10).map(|_| heap_of(128, flags)).collect();
+                    done.store(true, Ordering::Relaxed);
+                    drop(kept);
+                });
+                let mut ms = Vec::new();
+                while !done.load(Ordering::Relaxed) {
+                    let began = std::time::Instant::now();
+                    drop(own(256));
+                    ms.push(began.elapsed().as_secs_f64() * 1e3);
+                }
+                ms.sort_by(f64::total_cmp);
+                println!("a buffer of 256 KiB beside a thread making {name} heaps: median {:.2} ms, most {:.2} ({})", ms[ms.len() / 2], ms[ms.len() - 1], ms.len());
+            });
+        }
+    }
+
+    #[test]
     fn upload_bursts_hold_spares_only_while_useful() {
-        assert!(!trim_upload(3, 0, Some(20), UPLOAD_IDLE_MS + 19, false));
-        assert!(trim_upload(3, 0, Some(20), UPLOAD_IDLE_MS + 20, false));
-        assert!(!trim_upload(2, 0, Some(20), UPLOAD_IDLE_MS + 20, false));
+        assert!(!trim_upload(UPLOAD_KEEP + 1, 0, Some(20), UPLOAD_IDLE_MS + 19, false));
+        assert!(trim_upload(UPLOAD_KEEP + 1, 0, Some(20), UPLOAD_IDLE_MS + 20, false));
+        assert!(!trim_upload(UPLOAD_KEEP, 0, Some(20), UPLOAD_IDLE_MS + 20, false));
         assert!(trim_upload(1, 0, Some(20), 20, true));
     }
 
     #[test]
     fn premade_upload_heaps_are_kept_from_the_idle_trim_but_not_from_pressure() {
         let late = UPLOAD_IDLE_MS + 20;
-        // Two premade (or none): the two spares of always.
-        assert!(trim_upload(3, 2, Some(20), late, false));
-        // Four premade: four empty heaps stay, the fifth goes.
-        assert!(!trim_upload(4, 4, Some(20), late, false));
-        assert!(trim_upload(5, 4, Some(20), late, false));
+        // Fewer premade than are kept anyway (or none): those.
+        assert!(trim_upload(UPLOAD_KEEP + 1, 2, Some(20), late, false));
+        // More premade: so many empty heaps stay, the next goes.
+        assert!(!trim_upload(UPLOAD_KEEP + 2, UPLOAD_KEEP + 2, Some(20), late, false));
+        assert!(trim_upload(UPLOAD_KEEP + 3, UPLOAD_KEEP + 2, Some(20), late, false));
         // Memory pressure still releases them all.
         assert!(trim_upload(4, 4, Some(20), 20, true));
     }
@@ -1420,9 +1548,11 @@ mod tests {
                 assert_eq!(size, mb << 20);
                 assert!(size >= MOST && size.is_multiple_of(STEP));
                 assert_eq!(selected_heap_size(Kind::CardTilesFixed, || unreachable!(), card), FIXED_TILE_HEAP);
-                for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+                for kind in [Kind::ReadBack, Kind::Shared] {
                     assert_eq!(selected_heap_size(kind, || automatic, card), automatic);
                 }
+                // (Uploads have a size of their own, on every card.)
+                assert_eq!(selected_heap_size(Kind::Upload, || unreachable!(), card), UPLOAD_HEAP);
             }
         }
         assert_eq!(card_heap_override("32"), Some(MOST));

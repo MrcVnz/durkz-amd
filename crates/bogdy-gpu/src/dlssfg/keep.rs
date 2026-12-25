@@ -1,5 +1,5 @@
 //! `BOGDY_FG_KEEP=<n>` (off): what the frames of ours past 2x were made from, and what came out, kept on
-//! disk as the title runs: `n` times, a frame of it while the camera moves, at least
+//! disk as the title runs: `n` times, a frame of it while the camera goes fast, at least
 //! [`APART`] from each other, into `%LOCALAPPDATA%\DurkzAMD\fg-frames`. For looking at faults of generated
 //! pictures that no picture of the screen shows. Nothing is kept once the folder holds `n`.
 
@@ -12,14 +12,14 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::host::{Host, transition};
 
-const APART: Duration = Duration::from_secs(35);
+const APART: Duration = Duration::from_secs(2);
 /// Frames in a row, each into a buffer of its own.
 const RUN: usize = 1;
 /// Written this much at a time with a rest between: at once, it held the title up.
 const PIECE: usize = 1 << 20;
 const REST: Duration = Duration::from_millis(25);
 /// The start of a run is loading and menus.
-const START: Duration = Duration::from_secs(60);
+const START: Duration = Duration::from_secs(20);
 
 /// A texture to keep, its name and the state it is in.
 pub(super) type Kept<'a> = (&'a str, &'a ID3D12Resource, D3D12_RESOURCE_STATES);

@@ -476,6 +476,8 @@ struct Stats {
     shown: u64,
     late: u64,
     dropped: u64,
+    /// Frames whose pictures had too much guessed in them and were left at 2x by the card.
+    held_guessed: u64,
     held_fps: u64,
     held_hud: u64,
     fsr_us: Vec<u32>,
@@ -507,6 +509,7 @@ fn state() -> MutexGuard<'static, State> {
             shown: 0,
             late: 0,
             dropped: 0,
+            held_guessed: 0,
             held_fps: 0,
             held_hud: 0,
             fsr_us: Vec::new(),
@@ -575,6 +578,7 @@ fn report(s: &mut State, now: Instant) {
         shown = st.shown,
         late = st.late,
         dropped = st.dropped,
+        held_for_guesses = st.held_guessed,
         held_for_base_rate = st.held_fps,
         held_for_no_interface_path = st.held_hud,
         fsr_gpu_ms = median(st.fsr_us),
@@ -615,6 +619,9 @@ fn collect(s: &mut State, gpu: &Gpu, completed: u64) {
         s.stats.fsr_us.push(ticks(0, 1));
         if p.own {
             s.stats.own_us.push(ticks(2, 3));
+            if !p.probe && read(8 * u64::from(STAMPS)) & 1 == 1 {
+                s.stats.held_guessed += 1;
+            }
         }
         if p.probe {
             let counts = read(8 * u64::from(STAMPS));
@@ -684,6 +691,8 @@ pub(crate) struct Inputs<'a> {
     pub jitter: [[f32; 2]; 2],
     /// [`SOURCE`]'s `back` ([`crate::dlssfg::View::back_to`]); None: the camera is not known.
     pub back: Option<[[f32; 4]; 3]>,
+    /// The same the other way: from the frame before to this one.
+    pub forth: Option<[[f32; 4]; 3]>,
 }
 
 /// The start of a frame given to FSR with `each` generated slots, at a base
@@ -848,13 +857,15 @@ impl Frame {
     }
 
     /// After the generation, with the generated pictures back at rest: the
-    /// check's counts, our warps, the timestamps resolved. Every texture is
+    /// check's counts, our warps (none where `halves` made the pictures, [`Frame::halves`]),
+    /// the timestamps resolved. Every texture is
     /// left in the state it came in.
     pub(crate) fn after_generate(
         &self,
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,
         i: &Inputs,
+        halves: &dyn Fn() -> bool,
     ) {
         let Some(gpu) = self.gpu else { return };
         let size = dims(i.kept);
@@ -927,7 +938,12 @@ impl Frame {
                 }
             }
             self.stamp(list, 2);
-            if !self.plan.extras.is_empty() {
+            let halved = halves();
+            // (FSR's dispatches leave their own.)
+            list.SetDescriptorHeaps(&[Some(gpu.heap.clone())]);
+            list.SetComputeRootSignature(&gpu.root);
+            list.SetComputeRootUnorderedAccessView(2, gpu.counts.GetGPUVirtualAddress());
+            if !self.plan.extras.is_empty() && !halved {
                 // Where the interface is no plane: the title's colour without it is warped.
                 let plain = i.hudless.unwrap_or(i.kept);
                 let flags = u32::from(i.hudless.is_some());
@@ -1049,6 +1065,18 @@ impl Frame {
                 }
             }
             self.stamp(list, 3);
+            if let (Some(slot), false, false) = (self.slot, self.plan.extras.is_empty(), self.plan.probe) {
+                // Whether they were held at 2x, for the log ([`HELD`]).
+                let lights = (i.hudless.is_none() && i.earlier.is_some() && i.depth.is_some() && i.depth_before.is_some()).then(|| gpu.grid(host, 2, i.vectors_size)).flatten();
+                let to = slot as u64 * SLOT_BYTES + 8 * u64::from(STAMPS);
+                if halved {
+                    list.CopyBufferRegion(&gpu.back, to, &gpu.zeros, 0, 4);
+                } else if let Some(lights) = lights {
+                    list.ResourceBarrier(&[transition(&lights, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    list.CopyBufferRegion(&gpu.back, to, &lights, HELD, 4);
+                    list.ResourceBarrier(&[transition(&lights, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+                }
+            }
             if let Some(slot) = self.slot {
                 list.ResolveQueryData(
                     &gpu.queries,
@@ -1061,6 +1089,226 @@ impl Frame {
             }
         }
     }
+}
+
+impl Frame {
+    /// The pictures at 1/4 and 3/4 made by FSR itself, by `context` (one apart from the one that made the middle
+    /// picture): what it is given goes older picture, middle, newer, middle... as if the title ran twice as fast, so
+    /// what it makes is the middle of each half. Our own passes moved the picture's pieces and left some of them
+    /// doubled or torn where a car hid the road (kept frames: 46663 wrong pixels in nine scenes, 36147 so).
+    /// `given`: what the middle picture was made from; `was`: the camera before (right, up, forward, position);
+    /// `seed`: the last picture `context` was given is not the older one. Every texture is left in the state it came
+    /// in. Err: not made, our passes do it.
+    pub(crate) fn halves(
+        &self,
+        host: &crate::host::Host,
+        list: &ID3D12GraphicsCommandList,
+        i: &Inputs,
+        context: &crate::fsrfg::Context,
+        given: &crate::fsrfg::Frame,
+        was: Option<[[f32; 3]; 4]>,
+        seed: bool,
+    ) -> Result<(), String> {
+        let gpu = self.gpu.ok_or("no passes")?;
+        let [first, last] = self.plan.extras.as_slice() else { return Err("not 4x".to_owned()) };
+        if first.middle.is_none() || last.middle.is_none() || i.hudless.is_some() {
+            return Err("not 4x with the interface apart".to_owned());
+        }
+        let ((older, (depth, part, near_is_one)), depth_before) =
+            i.earlier.zip(i.depth).zip(i.depth_before).ok_or("no older picture")?;
+        if part != i.vectors_size || depth_view(format_of(depth)).is_none() {
+            return Err("the motion vectors have another size than the depth".to_owned());
+        }
+        let grid = gpu.grid(host, 1, i.vectors_size).ok_or("no grid")?;
+        let [mid_vectors, mid_depth] = gpu.midway_inputs(i.vectors_size).ok_or("no textures")?;
+        let (quarter, middle, three_quarters) =
+            (&i.generated[first.to], &i.generated[self.plan.fsr_slot], &i.generated[last.to]);
+        let (npsr, uav) = (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        let scale = given.vectors_scale.map(|v| if v == 0.0 { 0.5 } else { v * 0.5 });
+        let was = was.unwrap_or([given.right, given.up, given.forward, given.position]);
+        // SAFETY: an open list of ours; live textures in the states named, our heap, pipelines and buffers.
+        let turn = |texture: &ID3D12Resource, from, to| unsafe { list.ResourceBarrier(&[transition(texture, from, to)]) };
+        let make = |frame: crate::fsrfg::Frame, to: &ID3D12Resource| {
+            let ours = frame.picture != i.kept;
+            if ours {
+                turn(frame.picture, i.rest, npsr);
+            }
+            turn(to, i.rest, uav);
+            let made = context.generate(list, &crate::fsrfg::Frame { output: Some(to), frame_ms: given.frame_ms * 0.5, ..frame });
+            turn(to, uav, i.rest);
+            if ours {
+                turn(frame.picture, npsr, i.rest);
+            }
+            made.map(|_| ())
+        };
+        let given = crate::fsrfg::Frame { extra_outputs: &[], hudless: None, reset: false, ..*given };
+        #[cfg(test)]
+        let mends = std::env::var_os("FG_NO_MEND").is_none();
+        #[cfg(not(test))]
+        let mends = true;
+        // (The middle one before the halves are made of it.)
+        if mends {
+            self.mend(host, list, i, middle, 0.5, true);
+        }
+        if seed {
+            // (What it makes of it is written over below.)
+            let [right, up, forward, position] = was;
+            make(
+                crate::fsrfg::Frame {
+                    picture: older, depth: depth_before, vectors_scale: scale, reset: true, right, up, forward, position, ..given
+                },
+                quarter,
+            )?;
+        }
+        let mut c = constants(dims(i.kept), i.vectors_size, i.vectors_scale, 0.0, 0.5, if near_is_one { F_NEAR_IS_ONE } else { 0 }, 0, 0.0, 0.0);
+        c[14] = part[0] & 0xffff | part[1] << 16;
+        c[16..18].copy_from_slice(&i.jitter[0].map(f32::to_bits));
+        for (to, from) in c[24..36].iter_mut().zip(i.back.unwrap_or_default().iter().flatten()) {
+            *to = from.to_bits();
+        }
+        // SAFETY: as above.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(gpu.heap.clone())]);
+            list.SetComputeRootSignature(&gpu.root);
+            list.SetComputeRootUnorderedAccessView(2, grid.GetGPUVirtualAddress());
+            let written = written(&grid);
+            for (k, to) in [&mid_vectors, &mid_depth].into_iter().enumerate() {
+                let table = gpu.views(host, [i.kept, i.kept, i.kept, i.vectors, depth], to, self.value, self.fence.as_ref());
+                list.SetComputeRootDescriptorTable(0, table);
+                c[10] |= if k == 1 { F_DEPTH } else { 0 };
+                list.SetComputeRoot32BitConstants(1, c.len() as u32, c.as_ptr().cast(), 0);
+                let groups = [i.vectors_size[0].div_ceil(8), i.vectors_size[1].div_ceil(8)];
+                if k == 0 {
+                    list.ResourceBarrier(std::slice::from_ref(&written));
+                    list.SetPipelineState(&gpu.wipe);
+                    let all = (i.vectors_size[0] * i.vectors_size[1]).div_ceil(64);
+                    list.Dispatch(all.min(1024), all.div_ceil(1024), 1);
+                    list.ResourceBarrier(std::slice::from_ref(&written));
+                    list.SetPipelineState(&gpu.splat);
+                    list.Dispatch(groups[0], groups[1], 1);
+                    list.ResourceBarrier(std::slice::from_ref(&written));
+                    list.SetPipelineState(&gpu.midway);
+                }
+                turn(to, npsr, uav);
+                list.Dispatch(groups[0], groups[1], 1);
+                turn(to, uav, npsr);
+            }
+        }
+        // The camera halfway too, its turn as its place: with the turn already made, FSR took what stands still for
+        // something moving and blurred it (only with a past of its own, so never right after a seed).
+        #[cfg(test)]
+        let was = if std::env::var_os("FG_TURN_DONE").is_some() { [given.right, given.up, given.forward, was[3]] } else { was };
+        let halfway = std::array::from_fn(|k| (given.position[k] + was[3][k]) * 0.5);
+        let [right, up, forward] = [(given.right, was[0]), (given.up, was[1]), (given.forward, was[2])].map(|(now, was)| {
+            let sum: [f32; 3] = std::array::from_fn(|k| now[k] + was[k]);
+            let long = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if long > 1.0 { sum.map(|v| v / long) } else { now }
+        });
+        make(
+            crate::fsrfg::Frame {
+                picture: middle, vectors: &mid_vectors, depth: &mid_depth, vectors_scale: [1.0; 2], jitter: [0.0; 2], right, up, forward, position: halfway, ..given
+            },
+            quarter,
+        )?;
+        make(crate::fsrfg::Frame { vectors_scale: scale, ..given }, three_quarters)?;
+        if mends {
+            self.mend(host, list, i, quarter, 0.25, false);
+            self.mend(host, list, i, three_quarters, 0.75, false);
+        }
+        Ok(())
+    }
+}
+
+impl Frame {
+    /// Draws what goes out of the picture between the title's two over `made`, one of the generated pictures, of time
+    /// `t` ([`SOURCE`]'s `leaving` and `left`); `first`: of this frame's, the first. Nothing where the camera or a
+    /// picture is missing.
+    fn mend(&self, host: &crate::host::Host, list: &ID3D12GraphicsCommandList, i: &Inputs, made: &ID3D12Resource, t: f32, first: bool) {
+        let (Some(gpu), Some(older), Some((depth, part, near_is_one)), Some(depth_before), Some(back), Some(forth)) =
+            (self.gpu, i.earlier, i.depth, i.depth_before, i.back, i.forth)
+        else {
+            return;
+        };
+        if !read_and_written(host, format_of(made)) {
+            return;
+        }
+        let grids = [3, 4].map(|k| gpu.grid(host, k, i.vectors_size));
+        let [Some(matched), Some(leaves)] = &grids else { return };
+        let (npsr, uav) = (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        let size = dims(i.kept);
+        let set = |t: f32, camera: &[[f32; 4]; 3]| {
+            let mut c = constants(size, i.vectors_size, i.vectors_scale, 0.0, t, if near_is_one { F_NEAR_IS_ONE } else { 0 }, 0, 0.0, 0.0);
+            let per = [0, 1].map(|k| i.vectors_size[k] as f32 / part[k].max(1) as f32);
+            c[14] = part[0] & 0xffff | part[1] << 16;
+            let [now, was] = i.jitter;
+            c[16..20].copy_from_slice(&[now[0] * per[0], now[1] * per[1], was[0], was[1]].map(f32::to_bits));
+            for (to, from) in c[24..36].iter_mut().zip(camera.iter().flatten()) {
+                *to = from.to_bits();
+            }
+            // SAFETY: an open list of ours with our root signature.
+            unsafe { list.SetComputeRoot32BitConstants(1, c.len() as u32, c.as_ptr().cast(), 0) };
+        };
+        // SAFETY: an open list of ours; live textures in the states named, our heap, pipelines and buffers.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(gpu.heap.clone())]);
+            list.SetComputeRootSignature(&gpu.root);
+            list.ResourceBarrier(&[transition(made, i.rest, uav), transition(older, i.rest, npsr)]);
+            let groups = i.vectors_size.map(|v| v.div_ceil(8));
+            let all = (i.vectors_size[0] * i.vectors_size[1]).div_ceil(64);
+            let points = |grid: &ID3D12Resource, pass: &ID3D12PipelineState| {
+                let written = written(grid);
+                list.SetComputeRootUnorderedAccessView(2, grid.GetGPUVirtualAddress());
+                list.ResourceBarrier(std::slice::from_ref(&written));
+                list.SetPipelineState(&gpu.wipe);
+                list.Dispatch(all.min(1024), all.div_ceil(1024), 1);
+                list.ResourceBarrier(std::slice::from_ref(&written));
+                list.SetPipelineState(pass);
+                list.Dispatch(groups[0], groups[1], 1);
+                list.ResourceBarrier(std::slice::from_ref(&written));
+            };
+            list.SetComputeRootUnorderedAccessView(3, matched.GetGPUVirtualAddress());
+            if first {
+                let now = gpu.views(host, [i.kept, older, i.kept, i.vectors, depth], made, self.value, self.fence.as_ref());
+                list.SetComputeRootDescriptorTable(0, now);
+                set(0.0, &back);
+                points(matched, &gpu.splat);
+            }
+            let was = gpu.views(host, [i.kept, older, depth, i.vectors, depth_before], made, self.value, self.fence.as_ref());
+            list.SetComputeRootDescriptorTable(0, was);
+            set(t, &forth);
+            points(leaves, &gpu.leaving);
+            list.SetComputeRootUnorderedAccessView(4, leaves.GetGPUVirtualAddress());
+            list.SetPipelineState(&gpu.left);
+            list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            list.ResourceBarrier(&[transition(made, uav, i.rest), transition(older, npsr, i.rest)]);
+        }
+    }
+}
+
+/// Whether a shader may read a picture of this format through the view it writes it by, as `over` does: not every card.
+fn read_and_written(host: &crate::host::Host, format: DXGI_FORMAT) -> bool {
+    static ASKED: Mutex<Vec<(DXGI_FORMAT, bool)>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, may)) = asked.iter().find(|(f, _)| *f == format) {
+        return *may;
+    }
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: typed(format).unwrap_or(format), ..Default::default() };
+    // SAFETY: a plain query into a structure of the size named.
+    let answered = unsafe {
+        host.device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut support).cast(), size_of_val(&support) as u32)
+    };
+    let both = D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD.0 | D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0;
+    let may = answered.is_ok() && support.Support2.0 & both == both;
+    if !may {
+        tracing::info!(format = format.0, "frame generation past 2x: what leaves the picture is left to FSR: this card cannot read the format it writes");
+    }
+    asked.push((format, may));
+    may
+}
+
+/// Whether a second context of FSR's is of use now: the 4x of the "Bogdy" generator.
+pub(crate) fn halves_wanted(each: u32) -> bool {
+    each == 3 && config().own
 }
 
 /// The frame's list ran (`ran`) with FSR writing `written` outputs (0: the
@@ -1414,6 +1662,158 @@ Seen point_at(float2 q) {
     }
     return s;
 }
+// What FSR reads to make the picture halfway to the middle one: the middle picture's motion to the older picture (half the
+// way, in the vectors' pixels), or with F_DEPTH its depth, from the points put where they are then (`counts`, t = 0.5).
+#define F_DEPTH 16u
+[numthreads(8, 8, 1)] void midway(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= vsz))
+        return;
+    const Seen s = point_at((float2(id.xy) + 0.5) * to_out);
+    if ((flags & F_DEPTH) != 0u) {
+        const float z = s.v == 0u ? 0.0 : nearness_of(s.v);
+        dst[id.xy] = (flags & F_NEAR_IS_ONE) != 0u ? z : 1.0 - z;
+    } else {
+        dst[id.xy] = float4(s.m * 0.5 / to_out, 0.0, 0.0);
+    }
+}
+// What goes out of the picture between the two frames: the newer one has nothing of it, no motion either, so FSR let it
+// fade or doubled it beside the edge. Where it goes is known by the camera: `back` is the older frame's to the newer
+// here, `depth` the older's. `half_grid`: the newer frame's points where they were in the older one (t = 0), which have
+// a motion of their own and are none of these.
+// Where a point of the older frame at p, of nearness z, is in the newer one if it stands still; w: its distance then
+// over its distance here.
+float2 still_at(float2 p, float z, out float w) {
+    const float4 at = float4(p.x * 2.0 / float(osz.x) - 1.0, 1.0 - p.y * 2.0 / float(osz.y), 1.0, z);
+    w = dot(back[2], at);
+    const float2 to = float2(dot(back[0], at), dot(back[1], at)) / max(w, 1e-3);
+    return float2(to.x + 1.0, 1.0 - to.y) * 0.5 * float2(osz);
+}
+// Whether the older frame's texel i, at p, leaves; by: its motion from t = 0 to t, in the pictures' pixels; z: its
+// nearness then.
+bool leaves(int2 i, out float2 p, out float2 by, out float z) {
+    const float2 size = float2(dsz & 0xffffu, dsz >> 16);
+    const int2 texel = clamp(int2((float2(i) + 0.5) * size / float2(vsz)), 0, int2(size) - 1);
+    const float z0 = nearness(texel);
+    z = z0;
+    p = (float2(texel) + 0.5 - jitter_a) * float2(osz) / size;
+    by = 0.0;
+    float w;
+    float2 to = still_at(p, z0, w);
+    // (What comes nearer than that in one frame is all smear: FSR's is as good.)
+    if (w < 0.62 || inside(to))
+        return false;
+    // Not the ground: the car's shadow lies on it and stays while it goes, and FSR makes it well. (A plane's nearness
+    // is even over the picture, and grows downwards by its part to the horizon: a thing that stands has hardly any.)
+    const float up = nearness(max(texel - int2(0, 4), 0)), down = nearness(min(texel + int2(0, 4), int2(size) - 1));
+    if (min(z0 - up, down - z0) > z0 * 0.0024 * float(osz.y) / size.y)
+        return false;
+    const int2 g = int2(floor(p / to_out));
+    const uint own = key_of(z0);
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            if ((seen(half_grid, g + int2(x, y)) >> 20) + 24u > own)
+                return false;
+    // Nor what goes a way of its own: its part still in the newer picture went another way than the camera says. (Nor
+    // that at a tenth of the picture in one frame, a wall close by: all smear, and the light on it does not go along.)
+    const float2 way = to - p;
+    const float far = length(way);
+    // Nor what is seen past the edge of something nearer, as through a window.
+    bool on_it = true;
+    for (int r = 4; r < 160; r += max(4, r / 3)) {
+        const int2 by_r = int2(way / far * float(r));
+        const uint v = seen(half_grid, g - by_r);
+        const int next = int(key_of(nearness(clamp(texel - by_r, 0, int2(size) - 1))));
+        if (on_it && next > int(own) + 24)
+            return false;
+        if (v != 0u && abs(int(v >> 20) - int(own)) < 40) {
+            const float2 there = (float2(g - by_r) + 0.5) * to_out;
+            float w_there;
+            const float2 apart = there - motion_of(v, g - by_r) - still_at(there, nearness_of(v), w_there);
+            if (far > 0.11 * float(osz.x) || dot(apart, apart) > 6.0 + 0.0009 * far * far)
+                return false;
+            break;
+        }
+        on_it = on_it && next > int(own) - 24;
+    }
+    by = (to - p) * t;
+    z /= lerp(1.0, w, t);
+    return true;
+}
+// A piece of something, and no line along an outline.
+bool whole(int2 i) {
+    float2 p, by;
+    float z;
+    uint n = 0u;
+    for (int k = 0; k < 4; ++k) {
+        const int2 o = i + int2(k & 1 ? 4 : -4, k & 2 ? 4 : -4);
+        n += any(o < 0) || any(o >= int2(vsz)) || leaves(o, p, by, z) ? 1u : 0u;
+    }
+    return n >= 2u;
+}
+[numthreads(8, 8, 1)] void leaving(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= vsz))
+        return;
+    float2 p, by;
+    float z;
+    if (!leaves(int2(id.xy), p, by, z))
+        return;
+    const int2 to = int2(floor((p + by) / to_out)), way = to - int2(id.xy);
+    if (any(to < 0) || any(to >= int2(vsz)) || any(abs(way) > REACH))
+        return;
+    counts.InterlockedMax(cell(to), key_of(z) << 20 | uint(way.x + REACH + 1) << 10 | uint(way.y + REACH + 1));
+}
+// Over a picture made, at t: `lights` has what leaves, `plainB` is the newer frame's depth. Little by little where the
+// two are nearly the same: the title darkens its corners, so what is moved is a little lighter or darker than FSR's.
+void over(uint2 at, float3 c) {
+    const float3 is = dst[at].rgb;
+    dst[at] = float4(lerp(is, c, smoothstep(0.16, 0.32, most(abs(c - is)) / (most(max(c, is)) + 0.05))), 1.0);
+}
+float newer_at(int2 g) {
+    const float z = plainB.Load(int3(clamp(g, 0, int2(vsz) - 1) * int2(dsz & 0xffffu, dsz >> 16) / int2(vsz), 0)).x;
+    return max((flags & F_NEAR_IS_ONE) != 0u ? z : 1.0 - z, 0.0);
+}
+groupshared uint any_left;
+[numthreads(8, 8, 1)] void left(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 of : SV_GroupThreadID, uint n : SV_GroupIndex) {
+    // Nearly every block has nothing of it: each of its threads looks at one cell in and around it.
+    if (n == 0u)
+        any_left = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    if (seen(lights, int2(float2(group.xy * 8u + 4u) / to_out) + (int2(of.xy) - 4) * 2) != 0u)
+        InterlockedOr(any_left, 1u);
+    GroupMemoryBarrierWithGroupSync();
+    if (any_left == 0u || any(id.xy >= osz))
+        return;
+    const float2 q = float2(id.xy) + 0.5;
+    const int2 g = int2(floor(q / to_out));
+    // It grows as it comes, so its points lie apart: one near gives the way, followed back to the texel that comes to q.
+    uint v = 0u;
+    int2 at = g;
+    int k;
+    for (k = 0; k < 25; ++k) {
+        const int2 o = g + int2(k % 5 - 2, k / 5 - 2) * (k % 2 == 0 ? 2 : 1);
+        const uint there = seen(lights, o);
+        if (there > v) { v = there; at = o; }
+    }
+    float2 p, by;
+    float z;
+    if (v != 0u && leaves(texel_of(v, at), p, by, z)) {
+        // (It grows about the middle of the picture by z's part, so the miss is as much more than the step back.)
+        bool found = true;
+        float2 a = p;
+        for (k = 0; k < 5 && found; ++k) {
+            const float2 miss = p + by - q;
+            a = p - miss * nearness(clamp(int2(p / to_out + jitter_a), 0, int2(vsz) - 1)) / max(z, 1e-6);
+            if (all(abs(miss) < 0.7 * to_out))
+                break;
+            found = inside(a) && leaves(int2(floor(a / to_out + jitter_a)), p, by, z);
+        }
+        const float2 off = p + by - q;
+        if (found && dot(off, off) < 16.0 && key_of(newer_at(g)) < key_of(z) + 12u && whole(int2(p / to_out))) {
+            over(id.xy, sharp(titleB, a));
+            return;
+        }
+    }
+}
 // Whether the older frame shows that point, at a there: by its own depth, against the point's distance then.
 bool in_older(float2 a, float2 q, Seen s, bool strict) {
     if (s.v == 0u)
@@ -1533,14 +1933,16 @@ float2 shares(float2 q, Seen s, bool strict) {
 #define BLOCK 16u
 #define TAPS 5
 // Of the picture's blocks, how many may be guessed (of 10000): more, and the picture before is shown again, as with FSR alone.
-#define GUESSED 120u
+#define GUESSED 240u
 // (And at least so many: of a small picture's few blocks some are soon a large part.)
 #define GUESSED_LEAST 100u
 #define GUESSES_NOW 52u
 #define GUESSES 56u
+#define HELD 60u // (whether it is, for the log)
 #define LENS 0.02
 #define CHANGED 0.016
 uint2 blocks() { return (osz + BLOCK - 1u) / BLOCK; }
+uint guesses_most() { return max(GUESSED_LEAST, GUESSED * blocks().x * blocks().y / 10000u); }
 [numthreads(8, 8, 1)] void light(uint3 id : SV_DispatchThreadID) {
     lens_now = asfloat(lights.Load3(0u));
     if (any(id.xy >= blocks()))
@@ -1636,7 +2038,9 @@ uint2 blocks() { return (osz + BLOCK - 1u) / BLOCK; }
         return;
     [branch] if (all(id.xy == 0u)) {
         // (Let go of little by little: both pictures of a pair alike, and not in and out of it from frame to frame.)
-        lights.Store(GUESSES, max(lights.Load(GUESSES_NOW), lights.Load(GUESSES) * 4u / 5u));
+        const uint guesses = max(lights.Load(GUESSES_NOW), lights.Load(GUESSES) * 4u / 5u);
+        lights.Store(GUESSES, guesses);
+        lights.Store(HELD, guesses > guesses_most() ? 1u : 0u);
         lights.Store(GUESSES_NOW, 0u);
     }
     float2 ways[25];
@@ -1700,53 +2104,37 @@ float3 lit_at(Texture2D<float4> tex, float2 p, float2 q) { return sampled(tex, p
 // Where the two sources do not join along the motion of what is seen: the way that joins them there, if one does (of
 // nothing, as beside a car the camera follows, or of what is around), and how surely. A shadow's edge, a reflection or
 // smoke over the ground goes such a way; moved with the ground it stands a second time beside itself.
-float differ_around(float2 q, float2 m) {
-    // (Over some ground around, so that pixels beside each other find the same.)
+// (Pixels beside each other find the same, so 4x4 of them search as one: each reads one of the sixteen places around the
+// one of them that stands for all, for every way. Alone, each pixel's own search was two thirds of all these passes cost.)
+#define WAYS 33u
+#define NOBODY 0xffffffffu
+// How far the two sources are apart along a way, for a few pixels around.
+float apart_near(float2 q, float2 m) {
     float sum = 0.0;
-    for (int k = 0; k < 16; ++k) {
+    for (int k = 0; k < 9; ++k) {
         const float a = 2.39996 * float(k);
-        sum += differ(q + 24 * sqrt((float(k) + 0.2) / 16.0) * float2(cos(a), sin(a)), m);
+        sum += differ(q + 6.0 * sqrt(float(k) / 9.0) * float2(cos(a), sin(a)), m);
     }
-    return sum / 16.0;
+    return sum / 9.0;
 }
-float3 other_way(float2 q, Seen s) {
-    const float2 m = s.m;
-    static const int2 around[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
-    const float own = differ_around(q, m);
-    float2 way = m;
-    float least = own;
-    const int2 g = int2(floor(q / to_out));
-    for (uint c = 0; c < 33u; ++c) {
-        // (Of what is around at this time: where the newer frame has it, it is elsewhere.)
-        float2 to = 0.0;
-        if (c > 0u) {
-            static const float rings[4] = { 16.0, 36.0, 64.0, 110.0 };
-            const int2 there = g + int2(float2(around[(c - 1u) & 7u]) * rings[(c - 1u) >> 3] / to_out);
-            const uint v = seen(counts, there);
-            // (What stands before goes no way of what is behind it.)
-            to = v != 0u && (v >> 20) + 6u >= (s.v >> 20) ? motion_of(v, there) : m;
-        }
-        const float2 apart = to - m;
-        [branch] if (dot(apart, apart) > 4.0) {
-            const float d = differ_around(q, to) + 0.001;
-            if (d < least) { least = d; way = to; }
-        }
-    }
-    return float3(way, smoothstep(0.06, 0.03, least) * smoothstep(0.35, 0.65, 1.0 - least / max(own, 1e-4)) * smoothstep(0.02, 0.05, own));
+// How much the light's way is gone rather than the surface's: a mark on the ground in a shadow that keeps up with a car
+// goes with the ground, and the shadow's edge with the car. All of a block gone the light's way showed such marks twice.
+float by_light(float along_it, float along_surface) {
+    return smoothstep(0.7, 0.4, along_it / (along_it + along_surface + 0.006));
 }
-[numthreads(8, 8, 1)] void between(uint3 id : SV_DispatchThreadID) {
-    lens_now = asfloat(lights.Load3(0u));
-    if (id.x >= osz.x || id.y >= osz.y)
-        return;
-    const float2 q = float2(id.xy) + 0.5;
-    const float part = (t - times.x) / (times.y - times.x);
-    [branch] if (lights.Load(GUESSES) > max(GUESSED_LEAST, GUESSED * blocks().x * blocks().y / 10000u)) {
-        dst[id.xy] = float4(titleB.Load(int3(id.xy, 0)).rgb, 1.0);
-        return;
-    }
-    const bool middle_first = (flags & F_FROM_OLDER) == 0u;
+groupshared uint who[4], own_apart[4];
+groupshared float2 whose_q[4], whose_m[4];
+groupshared uint whose_v[4];
+groupshared float2 tried[4u * WAYS];
+groupshared uint apart_by_way[4u * WAYS];
+float2 place_of(uint k) {
+    const float a = 2.39996 * float(k);
+    return 24.0 * sqrt((float(k) + 0.2) / 16.0) * float2(cos(a), sin(a));
+}
+// Without the light's and the other way: the colour, and in `asks` whether the two sources differ there.
+float3 along_surface(float2 q, float part, bool middle_first, out Seen s, out bool asks, out bool both) {
 
-    const Seen s = point_at(q);
+    s = point_at(q);
     float2 a = in_first(q, s.m), b = in_second(q, s.m);
     float2 has = shares(q, s, true);
     bool gone = false, picked = false;
@@ -1876,19 +2264,100 @@ float3 other_way(float2 q, Seen s) {
         c /= w.x + w.y;
     }
 
+    asks = has.x > 0.0 && has.y > 0.0 && apart > 0.015 && s.v != 0u && (!s.hole || (s.front >> 20) > (s.v >> 20) + 6u);
+    both = has.x > 0.0 && has.y > 0.0;
+    return c;
+}
+[numthreads(8, 8, 1)] void between(uint3 id : SV_DispatchThreadID, uint3 of : SV_GroupThreadID) {
+    lens_now = asfloat(lights.Load3(0u));
+    const float2 q = float2(id.xy) + 0.5;
+    const float part = (t - times.x) / (times.y - times.x);
+    const bool in_it = all(id.xy < osz), middle_first = (flags & F_FROM_OLDER) == 0u;
+    const bool held = lights.Load(GUESSES) > guesses_most();
+    const uint four = 0u, mine = of.x | of.y << 3;
+    who[four] = NOBODY;
+    Seen s = (Seen)0;
+    bool asks = false, both = false;
+    float3 c = 0.0;
+    [branch] if (in_it && !held)
+        c = along_surface(q, part, middle_first, s, asks, both);
+    GroupMemoryBarrierWithGroupSync();
+    // The one nearest their middle stands for them.
+    const int2 off = int2(of.xy) * 2 - 7;
+    const uint rank = uint(dot(off, off)) << 8 | mine;
+    if (asks) {
+        uint was;
+        InterlockedMin(who[four], rank, was);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (who[four] == rank) {
+        whose_q[four] = q;
+        whose_m[four] = s.m;
+        whose_v[four] = s.v;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const bool search = who[four] != NOBODY;
+    uint n;
+    [branch] if (search) {
+        static const int2 around[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
+        static const float rings[4] = { 16.0, 36.0, 64.0, 110.0 };
+        const int2 g = int2(floor(whose_q[four] / to_out));
+        for (n = mine; n < WAYS; n += 64u) {
+            // (Of nothing, or of what is around at this time: where the newer frame has it, it is elsewhere.)
+            float2 to = 0.0;
+            if (n > 0u) {
+                const int2 there = g + int2(float2(around[(n - 1u) & 7u]) * rings[(n - 1u) >> 3] / to_out);
+                const uint v = seen(counts, there);
+                // (What stands before goes no way of what is behind it.)
+                to = v != 0u && (v >> 20) + 6u >= (whose_v[four] >> 20) ? motion_of(v, there) : whose_m[four];
+            }
+            tried[four * WAYS + n] = to;
+            apart_by_way[four * WAYS + n] = 0u;
+        }
+    }
+    if (mine == 0u)
+        own_apart[four] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    [branch] if (search) {
+        const float2 at = whose_q[four] + place_of(mine & 15u);
+        uint was;
+        [branch] if (mine < 16u)
+            InterlockedAdd(own_apart[four], uint(differ(at, whose_m[four]) * 65536.0), was);
+        for (n = mine >> 4; n < WAYS; n += 4u) {
+            const float2 to = tried[four * WAYS + n], by = to - whose_m[four];
+            [branch] if (dot(by, by) > 4.0)
+                InterlockedAdd(apart_by_way[four * WAYS + n], uint(differ(at, to) * 65536.0), was);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!in_it)
+        return;
+    [branch] if (held) {
+        dst[id.xy] = float4(titleB.Load(int3(id.xy, 0)).rgb, 1.0);
+        return;
+    }
     float3 other = 0.0;
-    [branch] if (has.x > 0.0 && has.y > 0.0 && apart > 0.015 && s.v != 0u && (!s.hole || (s.front >> 20) > (s.v >> 20) + 6u))
-        other = other_way(q, s);
+    const float2 beside_it = s.m - whose_m[four];
+    [branch] if (asks && search && dot(beside_it, beside_it) < 64.0 + 0.01 * dot(s.m, s.m)) {
+        const float own = float(own_apart[four]) / (16.0 * 65536.0);
+        float least = own;
+        for (n = 0u; n < WAYS; ++n) {
+            const float2 to = tried[four * WAYS + n], by = to - whose_m[four];
+            const float d = float(apart_by_way[four * WAYS + n]) / (16.0 * 65536.0) + 0.001;
+            if (dot(by, by) > 4.0 && d < least) { least = d; other.xy = to; }
+        }
+        other.z = smoothstep(0.06, 0.03, least) * smoothstep(0.35, 0.65, 1.0 - least / max(own, 1e-4)) * smoothstep(0.02, 0.05, own);
+    }
     // The light's way, from the four blocks around.
     const float2 at = q / float(BLOCK) - 0.5;
     const int2 g = int2(floor(at));
     const float2 f = at - float2(g);
-    float won = 0.0;
+    float won = 0.0, along = -1.0;
     float3 lit = 0.0;
     for (int k = 0; k < 4; ++k) {
         const uint2 n = blocks(), i = uint2(clamp(g + int2(k & 1, k >> 1), 0, int2(n) - 1));
         const uint2 v = lights.Load2(LIGHTS_AT + 8u * ((i.y + n.y) * n.x + i.x));
-        const float share = asfloat(v.y) * (k & 1 ? f.x : 1.0 - f.x) * (k >> 1 ? f.y : 1.0 - f.y);
+        float share = asfloat(v.y) * (k & 1 ? f.x : 1.0 - f.x) * (k >> 1 ? f.y : 1.0 - f.y);
         if (share <= 0.0)
             continue;
         const float2 way = float2(f16tof32(v.x), f16tof32(v.x >> 16)), one = in_first(q, way), two = in_second(q, way);
@@ -1896,6 +2365,11 @@ float3 other_way(float2 q, Seen s) {
         float2 w = max(float2(inward(one) * (1.0 - part), inward(two) * part), 1e-4);
         // (Where the two do not agree along it either, the middle picture alone here too.)
         w = lerp(w, middle_first ? float2(1.0, 1e-4) : float2(1e-4, 1.0), smoothstep(0.03, 0.08, most(abs(first - second))));
+        [branch] if (both) {
+            if (along < 0.0)
+                along = apart_near(q, s.m);
+            share *= by_light(apart_near(q, way), along);
+        }
         lit += share * (first * w.x + second * w.y) / (w.x + w.y);
         won += share;
     }
@@ -1903,7 +2377,7 @@ float3 other_way(float2 q, Seen s) {
         c = lerp(c, lit / won, won);
     [branch] if (other.z > 0.0) {
         const float2 one = in_first(q, other.xy), two = in_second(q, other.xy);
-        c = lerp(c, lerp(lit_at(titleB, one, q), lit_at(src, two, q), part), other.z * (1.0 - won));
+        c = lerp(c, lerp(lit_at(titleB, one, q), lit_at(src, two, q), part), other.z * (1.0 - won) * by_light(apart_near(q, other.xy), along < 0.0 ? apart_near(q, s.m) : along));
     }
     dst[id.xy] = float4(c, 1.0);
 }
@@ -1925,7 +2399,10 @@ float3 other_way(float2 q, Seen s) {
 const F_FROM_OLDER: u32 = 2;
 const F_NEAR_IS_ONE: u32 = 4;
 const F_TO_NEWER: u32 = 8;
+const F_DEPTH: u32 = 16;
 const BLOCK: u32 = 16;
+/// `HELD` of [`SOURCE`]: where in `lights` the card says it held a pair at 2x.
+const HELD: u64 = 60;
 const CONSTANTS: usize = 36;
 
 /// The passes' root constants (those after the fourteenth are `between`'s and its grids').
@@ -2035,7 +2512,7 @@ const SETS: u32 = 64;
 const PER_SET: u32 = 6;
 /// The most passes one frame records (two checks and three warps): the ring
 /// never comes round within one frame, whose list has not run yet.
-const MOST_PASSES: u32 = 8;
+const MOST_PASSES: u32 = 14;
 const _: () = assert!(SETS >= 2 * MOST_PASSES);
 
 /// Audit B/C 10: whether a set last used by the frame signalling `last` may
@@ -2073,9 +2550,14 @@ struct Gpu {
     lens_solve: ID3D12PipelineState,
     wipe: ID3D12PipelineState,
     splat: ID3D12PipelineState,
+    midway: ID3D12PipelineState,
+    leaving: ID3D12PipelineState,
+    left: ID3D12PipelineState,
     /// The buffers made for [`Gpu::grid`], with their sizes: a smaller one may still
     /// be on the card, and a new size is rare, so none is let go.
-    grids: [Mutex<Vec<(u64, ID3D12Resource)>>; 3],
+    grids: [Mutex<Vec<(u64, ID3D12Resource)>>; 5],
+    /// [`Gpu::midway_inputs`]'s textures, by size (none let go, as above).
+    mids: Mutex<Vec<([u32; 2], [ID3D12Resource; 2])>>,
     probe: ID3D12PipelineState,
     heap: ID3D12DescriptorHeap,
     cpu: usize,
@@ -2221,6 +2703,9 @@ impl Gpu {
         let lens_solve_code = crate::host::compile(source.as_ref(), s!("lens_solve"), s!("cs_5_1"))?;
         let wipe_code = crate::host::compile(source.as_ref(), s!("wipe"), s!("cs_5_1"))?;
         let splat_code = crate::host::compile(source.as_ref(), s!("splat"), s!("cs_5_1"))?;
+        let midway_code = crate::host::compile(source.as_ref(), s!("midway"), s!("cs_5_1"))?;
+        let leaving_code = crate::host::compile(source.as_ref(), s!("leaving"), s!("cs_5_1"))?;
+        let left_code = crate::host::compile(source.as_ref(), s!("left"), s!("cs_5_1"))?;
         let probe_code = crate::host::compile(source.as_ref(), s!("probe"), s!("cs_5_1"))?;
         let frequency = host
             .queue_clock(crate::queues::GRAPHICS)
@@ -2276,6 +2761,9 @@ impl Gpu {
             let lens_solve = pso(&lens_solve_code)?;
             let wipe = pso(&wipe_code)?;
             let splat = pso(&splat_code)?;
+            let midway = pso(&midway_code)?;
+            let leaving = pso(&leaving_code)?;
+            let left = pso(&left_code)?;
             let probe = pso(&probe_code)?;
             let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             let heap: ID3D12DescriptorHeap =
@@ -2350,7 +2838,11 @@ impl Gpu {
                 lens_solve,
                 wipe,
                 splat,
-                grids: [const { Mutex::new(Vec::new()) }; 3],
+                midway,
+                leaving,
+                left,
+                grids: [const { Mutex::new(Vec::new()) }; 5],
+                mids: Mutex::new(Vec::new()),
                 probe,
                 queries: queries.ok_or_else(windows::core::Error::empty)?,
                 counts,
@@ -2390,6 +2882,31 @@ impl Gpu {
         let made = made?;
         crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, &made);
         grids.push((bytes, made.clone()));
+        Some(made)
+    }
+
+    /// The middle picture's motion vectors and depth, of `size`, at rest where a shader reads them.
+    fn midway_inputs(&self, size: [u32; 2]) -> Option<[ID3D12Resource; 2]> {
+        let mut mids = self.mids.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, made)) = mids.iter().find(|(has, _)| *has == size) {
+            return Some(made.clone());
+        }
+        let make = |format| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(size[0]),
+                Height: size[1],
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            crate::dlssfg::texture(&desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+        };
+        let made = [make(DXGI_FORMAT_R16G16_FLOAT)?, make(DXGI_FORMAT_R32_FLOAT)?];
+        mids.push((size, made.clone()));
         Some(made)
     }
 
@@ -2872,7 +3389,7 @@ mod tests {
                     list.ResourceBarrier(&[transition(&generated[1], D3D12_RESOURCE_STATE_COPY_DEST, rest)]);
                 });
                 let plan = plan_for(3, Mode::Own { ready: true });
-                let frame = Frame { plan, slot: None, value: 0, gpu: Some(gpu), fence: None };
+                let frame = Frame { plan, slot: Some(0), value: 0, gpu: Some(gpu), fence: None };
                 run(&|list| {
                     frame.after_generate(host, list, &Inputs {
                         kept: &kept,
@@ -2887,7 +3404,8 @@ mod tests {
                         depth_before: Some(&depth_before),
                         jitter: [[0.0; 2]; 2],
                         back: None,
-                    });
+                        forth: None,
+                    }, &|| false);
                 });
                 [error(&generated[0], 0.25), error(&generated[2], 0.75)]
             };
@@ -2942,7 +3460,7 @@ mod tests {
                         let list: ID3D12GraphicsCommandList =
                             host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
                         // (Every frame's views are the same: a set written again while read holds what it held.)
-                        let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: None, value: k, gpu: Some(gpu), fence: None };
+                        let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: Some(k as usize % SLOTS), value: k, gpu: Some(gpu), fence: None };
                         frame.after_generate(host, &list, &Inputs {
                             kept: &kept, earlier: Some(&earlier), generated: &generated, rest, hudless: None,
                             vectors: &vectors, vectors_size: render, vectors_scale: [1.0, 1.0],
@@ -2950,7 +3468,8 @@ mod tests {
                             depth_before: Some(&depth),
                             jitter: [[0.0; 2]; 2],
                             back: Some([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]),
-                        });
+                            forth: None,
+                        }, &|| false);
                         list.Close().unwrap();
                         (allocator, Some(windows::core::Interface::cast::<ID3D12CommandList>(&list).unwrap()))
                     })
@@ -3064,9 +3583,8 @@ mod tests {
                 let generated = ["quarter", "half", "three_quarters"].map(|n| texture(n, rest));
                 let fov = numbers("fov", 1)[0];
                 let camera = |to_world| crate::dlssfg::View::for_test(to_world, fov, f64::from(size[0]) / f64::from(size[1]));
-                let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: None, value: 0, gpu: Some(gpu), fence: None };
-                let record = |frame: &Frame, list: &ID3D12GraphicsCommandList| {
-                    frame.after_generate(host, list, &Inputs {
+                let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: Some(0), value: 0, gpu: Some(gpu), fence: None };
+                let inputs = || Inputs {
                         kept: &kept, earlier: Some(&earlier), generated: &generated, rest, hudless: None,
                         vectors: &vectors,
                         vectors_size: pair("vectors_size").map(|v| v as u32),
@@ -3075,8 +3593,9 @@ mod tests {
                         depth_before: Some(&depth_before),
                         jitter: [pair("jitter"), pair("jitter_before")].map(|j| j.map(|v| v as f32)),
                         back: Some(camera(view("view")).back_to(&camera(view("view_before")), pair("planes"))),
-                    });
+                        forth: Some(camera(view("view_before")).back_to(&camera(view("view")), pair("planes"))),
                 };
+                let record = |frame: &Frame, list: &ID3D12GraphicsCommandList| frame.after_generate(host, list, &inputs(), &|| false);
                 for _ in 0..4 {
                     run(&|list| record(&frame, list));
                 }
@@ -3084,13 +3603,73 @@ mod tests {
                 let began = Instant::now();
                 run(&|list| {
                     for _ in 0..7 {
-                        let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: None, value: 0, gpu: Some(gpu), fence: None };
+                        let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: Some(0), value: 0, gpu: Some(gpu), fence: None };
                         record(&frame, list);
                     }
                 });
-                println!("{}: {:.2} ms a frame", path.file_stem().unwrap().to_string_lossy(), began.elapsed().as_secs_f64() * 1e3 / 7.0);
+                let held = gpu.mapped.add(8 * STAMPS as usize).read_volatile();
+                assert!(held <= 1, "{held}");
+                println!("{}: {:.2} ms a frame, held at 2x: {held}", path.file_stem().unwrap().to_string_lossy(), began.elapsed().as_secs_f64() * 1e3 / 7.0);
+                // As in a run: FSR once more in each half (`FG_OWN_PASSES` leaves the pictures above).
+                if std::env::var_os("FG_OWN_PASSES").is_none() {
+                    let inverted = after("inverted").starts_with("true");
+                    crate::ffx::prepare().expect("the runtime");
+                    let format = format_of(&kept);
+                    let context = crate::fsrfg::Context::make(size, format, render, crate::fsrfg::flags(inverted, false, false, format)).expect("a context");
+                    let middle_context = crate::fsrfg::Context::make(size, format, render, crate::fsrfg::flags(inverted, false, false, format)).expect("a context");
+                    let (now, was) = (view("view"), view("view_before"));
+                    let axis = |m: &[[f64; 4]; 4], r: usize, sign: f64| std::array::from_fn::<f32, 3, _>(|i| (m[r][i] * sign) as f32);
+                    let axes = |m| [axis(m, 0, 1.0), axis(m, 1, 1.0), axis(m, 2, -1.0), axis(m, 3, 1.0)];
+                    let [right, up, forward, position] = axes(&now);
+                    let given = crate::fsrfg::Frame {
+                        swap_chain: std::ptr::null_mut(), depth: &depth, vectors: &vectors, picture: &kept, output: None, extra_outputs: &[],
+                        size, rect: [0, 0, size[0] as i32, size[1] as i32], format, render, jitter: pair("jitter").map(|v| v as f32),
+                        vectors_scale: pair("vectors_scale").map(|v| v as f32), planes: pair("planes").map(|v| v as f32),
+                        fov: fov as f32, frame_ms: numbers("frame_ms", 1)[0] as f32, reset: false, position, up, right, forward, hudless: None,
+                    };
+                    // (Each time from the older picture: the same frame again is no next frame. The last time it has been
+                    // given that one twice, so it has a past as in a run.)
+                    for seed in [true, true, false] {
+                        if !seed {
+                            let i = inputs();
+                            let [right, up, forward, position] = axes(&was);
+                            for reset in [true, false] {
+                                run(&|list| {
+                                    let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                                    list.ResourceBarrier(&[transition(&earlier, rest, npsr), transition(&generated[0], rest, uav)]);
+                                    context.generate(list, &crate::fsrfg::Frame {
+                                        picture: &earlier, depth: i.depth_before.unwrap(), vectors_scale: [1e-6; 2], output: Some(&generated[0]),
+                                        reset, right, up, forward, position, ..given
+                                    }).unwrap();
+                                    list.ResourceBarrier(&[transition(&earlier, npsr, rest), transition(&generated[0], uav, rest)]);
+                                });
+                            }
+                        }
+                        // (The middle picture as FSR makes it, for scenes that came with the true one.)
+                        if std::env::var_os("FG_MIDDLE").is_some() {
+                            run(&|list| {
+                                let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                                let [right, up, forward, position] = axes(&was);
+                                list.ResourceBarrier(&[transition(&earlier, rest, npsr), transition(&generated[1], rest, uav)]);
+                                for (picture, depth, reset) in [(&earlier, &depth_before, true), (&earlier, &depth_before, false)] {
+                                    middle_context.generate(list, &crate::fsrfg::Frame {
+                                        picture, depth, vectors_scale: [1e-6; 2], output: Some(&generated[1]), reset, right, up, forward, position, ..given
+                                    }).unwrap();
+                                }
+                                middle_context.generate(list, &crate::fsrfg::Frame { output: Some(&generated[1]), ..given }).unwrap();
+                                list.ResourceBarrier(&[transition(&earlier, npsr, rest), transition(&generated[1], uav, rest)]);
+                            });
+                        }
+                        let began = Instant::now();
+                        run(&|list| {
+                            let i = inputs();
+                            frame.halves(host, list, &i, &context, &given, Some(axes(&was)), seed).unwrap();
+                        });
+                        println!("  FSR {} in each half: {:.2} ms", context.provider, began.elapsed().as_secs_f64() * 1e3);
+                    }
+                }
                 let pitch = (size[0] * 4).next_multiple_of(256);
-                for (name, made) in [("quarter", &generated[0]), ("three_quarters", &generated[2])] {
+                for (name, made) in [("quarter", &generated[0]), ("half", &generated[1]), ("three_quarters", &generated[2])] {
                     let (back, at) = buffer(D3D12_HEAP_TYPE_READBACK, (pitch * size[1]) as usize, D3D12_RESOURCE_STATE_COPY_DEST);
                     run(&|list| {
                         let to = place(&back, 0, format_of(made), size[0], size[1], pitch);

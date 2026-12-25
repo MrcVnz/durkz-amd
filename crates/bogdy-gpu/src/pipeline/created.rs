@@ -497,7 +497,7 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
         }
     };
     if !new_shaders.is_empty() {
-        let bodies = new_shaders.iter().map(|s| s.container.as_slice());
+        let bodies = new_shaders.iter().map(|s| &*s.container);
         match append(&dir.join(SHADERS_FILE), disk.shaders_whole, SHADERS_TAG, bodies) {
             Ok(whole) => {
                 disk.shaders_whole = whole;
@@ -573,7 +573,7 @@ fn parse_shaders(
         // Do not pin spare capacity from incremental growth in a shared shader.
         body.shrink_to_fit();
         bytes += body.len();
-        batch.push(std::mem::take(body));
+        batch.push(Cow::Owned(std::mem::take(body)));
         if batch.len() == BATCH_RECORDS || bytes >= BATCH_BYTES {
             index_shader_batch(&mut stored, &mut batch, bytes, threads, needed);
             bytes = 0;
@@ -584,11 +584,82 @@ fn parse_shaders(
     Ok((stored, whole))
 }
 
+/// [`parse_shaders`] of the mapped file, no container copied. `None` where
+/// its end is torn: the next append cuts it off, which Windows refuses under
+/// a view, so the caller reads the file and the view goes.
+fn parse_mapped(view: View, needed: Option<&HashSet<&str>>) -> Option<HashMap<String, StoredShader>> {
+    let file = view.0;
+    let mut rest = file.strip_prefix(SHADERS_TAG)?;
+    let mut records = Vec::new();
+    while !rest.is_empty() {
+        let (len, after) = rest.split_first_chunk::<4>()?;
+        let (body, after) = after.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+        records.push(Cow::Borrowed(body));
+        rest = after;
+    }
+    let mut stored = HashMap::new();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    index_shader_batch(&mut stored, &mut records, file.len(), threads, needed);
+    // Shaders name it from here on.
+    std::mem::forget(view);
+    if let Ok(mut views) = VIEWS.lock() {
+        views.push(file);
+    }
+    Some(stored)
+}
+
+/// The views of [`SHADERS_FILE`] the shaders' containers lie in, there to the end of the run.
+static VIEWS: Mutex<Vec<&'static [u8]>> = Mutex::new(Vec::new());
+
+/// A read-only view of a whole file, taken away on drop.
+struct View(&'static [u8]);
+
+impl Drop for View {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+        // SAFETY: the view `map` made; nothing names its bytes (`parse_mapped` forgets it otherwise).
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.0.as_ptr() as *mut _ });
+        }
+    }
+}
+
+/// Durkz-AMD: the ~200 MB of containers are the file's own pages, which
+/// Windows takes back when a 16 GB PC runs short, not a copy it has to page out.
+fn map(file: &std::fs::File) -> Option<View> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
+    let len = usize::try_from(file.metadata().ok()?.len()).ok().filter(|&n| n != 0)?;
+    // SAFETY: an open file, mapped read-only at its present length; the view keeps the section.
+    // The file is only ever appended to (`append`; it is not cut shorter, see `parse_mapped`).
+    unsafe {
+        let section = CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null());
+        if section.is_null() {
+            return None;
+        }
+        let view = MapViewOfFile(section, FILE_MAP_READ, 0, 0, len);
+        CloseHandle(section);
+        (!view.Value.is_null()).then(|| View(std::slice::from_raw_parts(view.Value.cast(), len)))
+    }
+}
+
+/// The start's pipelines are made: the containers leave the working set.
+pub(crate) fn rest() {
+    for view in VIEWS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        // SAFETY: a view kept to the end. Not locked, so the call fails with
+        // ERROR_NOT_LOCKED, having taken the pages out of the working set.
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualUnlock(view.as_ptr().cast(), view.len());
+        }
+    }
+}
+
 /// Hash large batches in parallel, then insert in file order. A repeated
 /// short key must always select the last complete record, even across batches.
 fn index_shader_batch(
     stored: &mut HashMap<String, StoredShader>,
-    batch: &mut Vec<Vec<u8>>,
+    batch: &mut Vec<Cow<'static, [u8]>>,
     bytes: usize,
     max_threads: usize,
     needed: Option<&HashSet<&str>>,
@@ -631,7 +702,7 @@ fn index_shader_batch(
 /// The short key identifies a record in this file. The shared table still
 /// compares full content hashes with shaders supplied by the title.
 pub(crate) enum StoredShader {
-    Bytes(blake3::Hash, Vec<u8>),
+    Bytes(blake3::Hash, Cow<'static, [u8]>),
     Shared(Arc<Shader>),
 }
 
@@ -640,7 +711,7 @@ impl StoredShader {
         match self {
             Self::Shared(shader) => Arc::clone(shader),
             Self::Bytes(hash, bytes) => {
-                let shader = super::shared_shader(stage, *hash, Cow::Owned(std::mem::take(bytes)));
+                let shader = super::shared_shader(stage, *hash, || std::mem::take(bytes));
                 *self = Self::Shared(Arc::clone(&shader));
                 shader
             }
@@ -666,6 +737,9 @@ pub(crate) fn selected_containers(needed: &HashSet<&str>) -> HashMap<String, Sto
 fn load_containers(needed: Option<&HashSet<&str>>) -> HashMap<String, StoredShader> {
     let Some(dir) = super::blobs::dir() else { return HashMap::new() };
     let Ok(file) = std::fs::File::open(dir.join(SHADERS_FILE)) else { return HashMap::new() };
+    if let Some(stored) = map(&file).and_then(|bytes| parse_mapped(bytes, needed)) {
+        return stored;
+    }
     parse_shaders(BufReader::with_capacity(IO_BUFFER, file), needed).unwrap_or_default().0
 }
 
@@ -684,7 +758,7 @@ mod replay_tests {
             panic!("replay should resolve shaders lazily");
         };
         assert_eq!(*full, hash);
-        assert_eq!(body, bytes);
+        assert_eq!(&**body, bytes);
         body
     }
 
@@ -812,7 +886,7 @@ mod replay_tests {
         for (filter, count) in [(None, 128), (Some(&needed), 1)] {
             let mut stored = HashMap::new();
             for _ in 0..2 {
-                let mut batch: Vec<_> = (0..257).map(|i| vec![(i % 128) as u8; 2048]).collect();
+                let mut batch: Vec<Cow<[u8]>> = (0..257).map(|i| Cow::Owned(vec![(i % 128) as u8; 2048])).collect();
                 // Equal bytes have equal hashes. Track allocations to tell which copy won.
                 let last = batch.last().unwrap().as_ptr();
                 index_shader_batch(&mut stored, &mut batch, 257 * 2048, 4, filter);
@@ -827,10 +901,33 @@ mod replay_tests {
     }
 
     #[test]
+    fn a_mapped_file_replays_as_read_and_can_still_be_appended_to() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("bogdy-mapped-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let bodies: Vec<Vec<u8>> = (0..5000u32).map(|i| vec![(i % 251) as u8; (i % 700) as usize]).collect();
+        let whole = append(&path, 0, SHADERS_TAG, bodies.iter().map(Vec::as_slice))?;
+        let read = parse_shaders(std::fs::File::open(&path)?, None)?;
+        assert_eq!(read.1, whole);
+        let mapped = parse_mapped(map(&std::fs::File::open(&path)?).unwrap(), None).unwrap();
+        assert_eq!(mapped.len(), read.0.len());
+        for (key, stored) in &read.0 {
+            let (StoredShader::Bytes(a, x), StoredShader::Bytes(b, y)) = (stored, &mapped[key]) else { panic!() };
+            assert_eq!((a, x), (b, y));
+            assert!(matches!(y, Cow::Borrowed(_)));
+        }
+        rest();
+        let more = append(&path, whole, SHADERS_TAG, [b"later".as_slice()].into_iter())?;
+        assert_eq!(more, whole + 9);
+        // A torn end: not mapped, so that the next append can cut it off.
+        std::fs::OpenOptions::new().append(true).open(&path)?.write_all(&[20, 0, 0, 0, 1, 2])?;
+        assert!(parse_mapped(map(&std::fs::File::open(&path)?).unwrap(), None).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn replay_hands_off_the_container_once_and_shares_the_result() {
         let bytes = b"stored vertex shader for replay".to_vec();
         let ptr = bytes.as_ptr();
-        let mut stored = StoredShader::Bytes(blake3::hash(&bytes), bytes);
+        let mut stored = StoredShader::Bytes(blake3::hash(&bytes), Cow::Owned(bytes));
 
         let first = stored.resolve("vertex");
         assert_eq!(first.container.as_ptr(), ptr);
@@ -847,13 +944,13 @@ mod replay_tests {
     fn replay_reuses_a_title_shader_and_discards_the_duplicate_bytes() {
         let mut bytes = b"shader already supplied by title".to_vec();
         let live = super::super::shader("pixel", &bytes);
-        let mut stored = StoredShader::Bytes(blake3::hash(&bytes), bytes.clone());
+        let mut stored = StoredShader::Bytes(blake3::hash(&bytes), Cow::Owned(bytes.clone()));
         bytes.fill(0);
 
         let replayed = stored.resolve("compute");
         assert_eq!(replayed.stage, "pixel");
         assert!(Arc::ptr_eq(&live, &replayed));
-        assert_eq!(replayed.container, b"shader already supplied by title");
+        assert_eq!(&*replayed.container, b"shader already supplied by title");
         assert!(matches!(stored, StoredShader::Shared(_)));
     }
 }

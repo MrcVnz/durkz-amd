@@ -59,6 +59,29 @@ pub(crate) fn flag_auto(value: Option<&std::ffi::OsStr>, auto: bool) -> bool {
     }
 }
 
+/// Durkz-AMD, for measuring only: `BOGDY_AB=<name>` turns the change of that
+/// name on and off every [`AB_US`] of the frame CSV's clock (off first), so
+/// both sides of a comparison are measured in one run, in the same place:
+/// between runs the same exe differs by up to 3 fps. Without the switch (or
+/// with another name) `usual` answers.
+pub fn ab(name: &str, usual: bool) -> bool {
+    static ASKED: OnceLock<Option<String>> = OnceLock::new();
+    let asked = ASKED.get_or_init(|| std::env::var("BOGDY_AB").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()));
+    match asked {
+        Some(asked) if asked == name => AB_ON.load(std::sync::atomic::Ordering::Relaxed),
+        _ => usual,
+    }
+}
+
+/// Each side's turn.
+const AB_US: u64 = 1_000_000;
+static AB_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A frame at `t_us` of the frame CSV's clock.
+pub(crate) fn ab_frame(t_us: u64) {
+    AB_ON.store(t_us / AB_US % 2 == 1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The most dedicated video memory a card has to count as small for the
 /// memory switches that are on by themselves there (8 GiB).
 pub(crate) const SMALL_CARD_MOST: u64 = 8 << 30;

@@ -1,4 +1,4 @@
-//! Trims cold NVIDIA DXCache mappings from the Windows working set.
+//! Trims cold mappings of the driver's shader cache (NVIDIA; Durkz-AMD: AMD too) from the Windows working set.
 
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +85,8 @@ fn wait_for_pressure(
 /// Whether a mapped file is the driver's shader cache, by its path as the
 /// system gives it (`\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph`).
 fn is_driver_cache(path: &str) -> bool {
-    path.to_ascii_lowercase().contains("\\nvidia\\dxcache\\")
+    let path = path.to_ascii_lowercase();
+    ["\\nvidia\\dxcache\\", "\\amd\\dxccache\\", "\\amd\\dxcache\\"].iter().any(|folder| path.contains(folder))
 }
 
 /// Called before pipeline workers start and from periodic host maintenance.
@@ -128,7 +129,12 @@ fn run(schedule: Schedule, mut adaptive: bool) {
     }
     let mut done: Vec<CacheView> = Vec::new();
     let trim = schedule != Schedule::Report;
-    let every = schedule.interval();
+    let mut every = schedule.interval();
+    // ~500 MB of a 3 GB cache sit in the working set from the start on, and
+    // entering the world is where a 16 GB PC runs out.
+    if schedule == Schedule::Automatic && crate::vendor::is_amd() {
+        every = Duration::from_secs(12);
+    }
     let trial = adaptive && schedule == Schedule::Pressure;
     let step = Duration::from_millis(if trial { 500 } else { 1000 });
     for look in 1..=LOOKS {
@@ -762,6 +768,9 @@ mod tests {
         ));
         assert!(is_driver_cache(
             r"\Device\HarddiskVolume3\Users\x\AppData\Local\NVIDIA\DxCache\0002a91c.nvph"
+        ));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\DxcCache\ca537a44.b81d476b.71efbc0e.14e5ca64.0.parc"
         ));
         assert!(!is_driver_cache(
             r"\Device\HarddiskVolume3\Users\x\AppData\Local\D3DSCache\31ef\a.dxcache-shm"

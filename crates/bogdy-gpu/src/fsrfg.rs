@@ -354,6 +354,7 @@ impl Drop for Context {
 }
 
 /// What one generation is given.
+#[derive(Clone, Copy)]
 pub(crate) struct Frame<'a> {
     /// The swap chain the pictures are shown on.
     pub swap_chain: *mut c_void,
@@ -713,11 +714,12 @@ mod tests {
         unsafe {
             let queue: ID3D12CommandQueue = host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
             let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
-            let mut times = Vec::new();
+            let (mut times, mut recorded) = (Vec::new(), Vec::new());
             for k in 1..=40u64 {
                 let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
                 let list: ID3D12GraphicsCommandList =
                     host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                let recording = std::time::Instant::now();
                 let written = context
                     .generate(&list, &Frame {
                         swap_chain: std::ptr::null_mut(), depth: &depth, vectors: &vectors, picture: &picture,
@@ -727,6 +729,7 @@ mod tests {
                     })
                     .unwrap_or_else(|e| panic!("frame {k}: {e}"));
                 assert_eq!(written, 1);
+                recorded.push(recording.elapsed().as_secs_f64() * 1e3);
                 list.Close().unwrap();
                 let began = std::time::Instant::now();
                 queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).unwrap())]);
@@ -736,6 +739,8 @@ mod tests {
                 host.device.GetDeviceRemovedReason().unwrap();
             }
             times.sort_by(f64::total_cmp);
+            recorded.sort_by(f64::total_cmp);
+            println!("recording one: {:.3} ms (median)", recorded[20]);
             println!("a generated 1440p frame: {:.2} ms (median, with its submission)", times[20]);
         }
     }

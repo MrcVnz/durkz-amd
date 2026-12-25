@@ -202,9 +202,9 @@ if (-not (Test-Path -LiteralPath $Pack -PathType Container)) {
     if ($Freeze) { New-Item -ItemType Directory -Force -Path $Pack | Out-Null } else { throw "No scene pack folder: $Pack" }
 }
 $Pack = (Get-Item -LiteralPath $Pack).FullName
-$scenes = if ($Scene -eq 'all') {
+$scenes = @(if ($Scene -eq 'all') {
     @(Get-ChildItem -LiteralPath $Pack -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'route.txt') } | ForEach-Object Name)
-} else { @($Scene) }
+} else { $Scene })
 if ($scenes.Count -eq 0) { throw "No scene with a route.txt in $Pack" }
 foreach ($s in $scenes) { if ($s -notmatch '^[A-Za-z0-9._-]+$') { throw "Bad scene name: $s" } }
 

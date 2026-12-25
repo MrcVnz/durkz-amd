@@ -68,18 +68,23 @@ unsafe impl<A: std::alloc::GlobalAlloc> std::alloc::GlobalAlloc for Tally<A> {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         note(layout.size());
         // SAFETY: the caller's contract, passed on.
-        unsafe { self.0.alloc(layout) }
+        let at = unsafe { self.0.alloc(layout) };
+        crate::heapprof::made(at, layout.size());
+        at
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         note(layout.size());
         // SAFETY: the caller's contract, passed on.
-        unsafe { self.0.alloc_zeroed(layout) }
+        let at = unsafe { self.0.alloc_zeroed(layout) };
+        crate::heapprof::made(at, layout.size());
+        at
     }
 
     #[inline]
     unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
+        crate::heapprof::freed(at);
         // SAFETY: the caller's contract, passed on.
         unsafe { self.0.dealloc(at, layout) }
     }
@@ -87,8 +92,11 @@ unsafe impl<A: std::alloc::GlobalAlloc> std::alloc::GlobalAlloc for Tally<A> {
     #[inline]
     unsafe fn realloc(&self, at: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
         note(size);
+        crate::heapprof::freed(at);
         // SAFETY: the caller's contract, passed on.
-        unsafe { self.0.realloc(at, layout, size) }
+        let at = unsafe { self.0.realloc(at, layout, size) };
+        crate::heapprof::made(at, size);
+        at
     }
 }
 

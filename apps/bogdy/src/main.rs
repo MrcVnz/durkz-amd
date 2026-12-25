@@ -316,6 +316,7 @@ enum Console {
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
+    bogdy_gpu::heapprof::start();
     // V3.0 (T2): mimalloc's figures in the log at the end of the run.
     #[cfg(windows)]
     bogdy_gpu::allocrate::set_end_stats(allocator_end_stats);

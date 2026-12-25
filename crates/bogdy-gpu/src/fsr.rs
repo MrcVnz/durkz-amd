@@ -125,10 +125,20 @@ pub fn ready() -> bool {
 static RUNNING: Mutex<Option<String>> = Mutex::new(None);
 
 /// The FSR version that answers: the one the last context made runs, else
-/// the newest the runtime offers (the one it picks).
+/// the newest the runtime offers (the one it picks), asked once: AMD's
+/// runtime reads ~50 MB of its files for each answer, 170 ms or more.
 pub fn version() -> Option<String> {
+    static OFFERED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    running.or_else(|| if ready() { ffx::versions(ffx::CREATE_UPSCALE).into_iter().next().map(|v| v.1) } else { None })
+    running.or_else(|| {
+        if !ready() {
+            return None;
+        }
+        if OFFERED.get().is_none() {
+            let _ = OFFERED.set(ffx::versions(ffx::CREATE_UPSCALE).into_iter().next()?.1);
+        }
+        OFFERED.get().cloned()
+    })
 }
 
 /// The runtime's context. Destroyed when the last share goes: the title's

@@ -309,6 +309,7 @@ impl Measure {
             IN_WORLD.load(std::sync::atomic::Ordering::Relaxed),
             row,
         );
+        crate::perf_flags::ab_frame(row.t_us);
         if breakdown_on() {
             self.window.add(&row);
         }

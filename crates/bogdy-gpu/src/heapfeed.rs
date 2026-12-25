@@ -3739,6 +3739,11 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
         SPARE.set(queued);
         return;
     }
+    // Writes in place decided before these copies were queued may still be
+    // landing under them: theirs are the older bytes, so they go first.
+    if direct::wanted() {
+        drop(direct::write_order());
+    }
     if crate::cardzones::times() {
         lie(&queued);
     }

@@ -23,6 +23,10 @@
 //! `BOGDY_PROFILE=stalls` samples only while a frame of the title has taken more than 50 ms: what the
 //! blocks then say is what the title waited for in its hitches, and between them nothing is stopped.
 //!
+//! `BOGDY_PROFILE=chains` also unwinds each running (or lock waiting) sample's stack with the images'
+//! own unwind tables, on a copy and after the thread runs again: up to [`CHAIN`] real callers a sample,
+//! counted in `<counts file>.chains.tsv` as exact RVAs (time by function with all it calls).
+//!
 //! Every 30 s one log block with the shares by thread class and module, the top places, the top waits
 //! with their call sites and the busiest threads; at the end the same for the whole run; and the whole
 //! counts as a tab-separated file beside the log (`<log>.profile.tsv`).
@@ -39,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use agg::{Agg, Kind, Loc, Module, Names, Overhead, State, ThreadFacts};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, GetThreadContext, ReadProcessMemory};
+use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64, GetThreadContext, ReadProcessMemory};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -57,6 +61,12 @@ pub use agg::{ROLE_PRESENT, ROLE_SUBMIT};
 unsafe extern "system" {
     fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> i32;
     fn QueryProcessCycleTime(process: HANDLE, cycles: *mut u64) -> i32;
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// The function's (begin, end, unwind information) RVAs.
+    fn RtlLookupFunctionEntry(pc: u64, image_base: *mut u64, history: *mut c_void) -> *const [u32; 3];
 }
 
 /// The switch, after [`start`].
@@ -211,7 +221,8 @@ pub fn start() {
         // Durkz-AMD: a launcher that runs the exe directly passes no
         // environment, so an empty `profile.on` beside the exe also turns it on.
         let stalls = std::env::var("BOGDY_PROFILE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("stalls"));
-        if !stalls && !bogdy_core::switch::on("BOGDY_PROFILE") && !beside("profile.on") {
+        let chains = std::env::var("BOGDY_PROFILE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("chains"));
+        if !stalls && !chains && !bogdy_core::switch::on("BOGDY_PROFILE") && !beside("profile.on") {
             return;
         }
         let config = Config {
@@ -219,6 +230,7 @@ pub fn start() {
             hot: env_number("BOGDY_PROFILE_THREADS", 8, 1, 32) as usize,
             tsv: tsv_path(),
             stalls,
+            chains,
         };
         tracing::info!(
             interval_us = config.interval.as_micros() as u64,
@@ -260,6 +272,8 @@ struct Config {
     tsv: PathBuf,
     /// Sample only while a frame of the title takes long ([`stalled`]).
     stalls: bool,
+    /// Unwind the samples' stacks ([`unwind`]).
+    chains: bool,
 }
 
 /// A thread the sampler can look at.
@@ -279,11 +293,26 @@ struct Target {
 struct Raw {
     rip: usize,
     rsp: usize,
-    stack: [u8; STACK_COPY],
+    stack: Vec<u8>,
     stack_len: usize,
+    context: Box<AlignedContext>,
+}
+
+impl Raw {
+    fn new(copy: usize) -> Raw {
+        // SAFETY: CONTEXT is plain data; all zero is a valid value.
+        Raw { rip: 0, rsp: 0, stack: vec![0; copy], stack_len: 0, context: Box::new(unsafe { std::mem::zeroed() }) }
+    }
 }
 
 const STACK_COPY: usize = 1024;
+/// The stack copied for [`unwind`].
+const CHAIN_COPY: usize = 8192;
+/// The most callers of a chain.
+const CHAIN: usize = 12;
+/// A sample's thread class, whether it waited, and its places from the leaf up (module + 1 in the high half,
+/// RVA in the low one; 0: none).
+type Chain = (u16, bool, [u64; CHAIN]);
 const REFRESH: Duration = Duration::from_millis(250);
 const REPORT: Duration = Duration::from_secs(30);
 
@@ -302,6 +331,7 @@ struct Sampler {
     total: Agg,
     over: Overhead,
     raw: Raw,
+    chains: HashMap<Chain, u64>,
     own_tid: u32,
     process: HANDLE,
 }
@@ -312,6 +342,7 @@ fn sample(config: Config) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     bogdy_tracy::thread_name("bogdy: profile sampler");
+    let chains = config.chains;
     let mut s = Sampler {
         config,
         names: Names::default(),
@@ -325,7 +356,8 @@ fn sample(config: Config) {
         window: Agg::default(),
         total: Agg::default(),
         over: Overhead::default(),
-        raw: Raw { rip: 0, rsp: 0, stack: [0; STACK_COPY], stack_len: 0 },
+        raw: Raw::new(if chains { CHAIN_COPY } else { STACK_COPY }),
+        chains: HashMap::new(),
         // SAFETY: no arguments.
         own_tid: unsafe { GetCurrentThreadId() },
         // SAFETY: no arguments.
@@ -505,6 +537,18 @@ impl Sampler {
         let state = self.state_of(rip, leaf);
         let (c1, c2) = self.callers();
         self.window.add(tid, class, state, leaf, c1, c2);
+        // Of the waits only those on a lock or a queue of ours: the title's own say nothing about us.
+        let lock = || self.names.place(leaf).ends_with("!NtWaitForAlertByThreadId");
+        if self.config.chains && (state != State::Wait || lock()) {
+            let mut places = [0u64; CHAIN];
+            let ranges = &self.ranges;
+            unwind(&self.raw, &mut places, |addr| {
+                let at = ranges.partition_point(|&(base, _, _)| base <= addr).checked_sub(1)?;
+                let (base, end, module) = ranges[at];
+                (addr < end).then(|| u64::from(module + 1) << 32 | (addr - base) as u64)
+            });
+            *self.chains.entry((class, state == State::Wait, places)).or_default() += 1;
+        }
     }
 
     /// The module and bucket of `addr`, looking at the modules again (at most once a second) for an
@@ -555,7 +599,7 @@ impl Sampler {
     fn callers(&mut self) -> (Loc, Loc) {
         let mut found = [Loc::NONE; 2];
         let mut n = 0;
-        for i in 0..self.raw.stack_len / 8 {
+        for i in 0..self.raw.stack_len.min(STACK_COPY) / 8 {
             let word = u64::from_le_bytes(self.raw.stack[i * 8..i * 8 + 8].try_into().expect("8 bytes")) as usize;
             if word < 0x1_0000 || word >> 47 != 0 {
                 continue;
@@ -661,7 +705,112 @@ impl Sampler {
         if let Err(error) = write_atomically(&self.config.tsv, &tsv) {
             tracing::warn!(%error, file = %self.config.tsv.display(), "profile: the counts file was not written");
         }
+        if self.config.chains {
+            let path = self.config.tsv.with_extension("chains.tsv");
+            if let Err(error) = write_atomically(&path, &self.chains_text(&note)) {
+                tracing::warn!(%error, file = %path.display(), "profile: the chains file was not written");
+            }
+        }
     }
+
+    /// The chains, a line each: count, class, `wait` or `run`, places as `module+rva` from the leaf up.
+    fn chains_text(&self, note: &str) -> String {
+        use std::fmt::Write;
+        let mut text = format!("# bogdy profile chains v1\t{note}\n");
+        for ((class, wait, places), n) in &self.chains {
+            let _ = write!(text, "{n}\t{}\t{}", self.names.classes[*class as usize], if *wait { "wait" } else { "run" });
+            for &p in places.iter().take_while(|&&p| p != 0) {
+                let _ = write!(text, "\t{}+{:x}", self.names.modules[(p >> 32) as usize - 1].name, p as u32);
+            }
+            text.push('\n');
+        }
+        text
+    }
+}
+
+/// Fills `places` with where the sample in `raw` stands and its callers, by the images' unwind tables.
+/// The stack is read from the copy only, each word checked against it: the system's own unwinder faults
+/// on a frame whose frame register is not set yet. A thread stopped in an epilogue can lose a caller.
+fn unwind(raw: &Raw, places: &mut [u64; CHAIN], place: impl Fn(usize) -> Option<u64>) {
+    let c = &raw.context.0;
+    let mut registers = [
+        c.Rax, c.Rcx, c.Rdx, c.Rbx, c.Rsp, c.Rbp, c.Rsi, c.Rdi, c.R8, c.R9, c.R10, c.R11, c.R12, c.R13, c.R14, c.R15,
+    ];
+    let mut rip = c.Rip;
+    let word = |at: u64| {
+        let i = usize::try_from(at.checked_sub(raw.rsp as u64)?).ok()?;
+        Some(u64::from_le_bytes(raw.stack[..raw.stack_len].get(i..i.checked_add(8)?)?.try_into().ok()?))
+    };
+    for (i, slot) in places.iter_mut().enumerate() {
+        let Some(at) = place(rip as usize) else { return };
+        *slot = at;
+        // A return address is looked up by the call before it: it can be the first byte of the next function.
+        let pc = rip - u64::from(i != 0);
+        let Some(to) = step(pc, &mut registers, &word) else { return };
+        rip = to;
+    }
+}
+
+const RSP: usize = 4;
+
+/// The caller's address of a thread at `pc` with these registers, which become the caller's.
+fn step(pc: u64, registers: &mut [u64; 16], word: &impl Fn(u64) -> Option<u64>) -> Option<u64> {
+    let mut image = 0u64;
+    // SAFETY: an address and a place for the image's base; the entry lies in the image or the loader's table.
+    let entry = unsafe { RtlLookupFunctionEntry(pc, &mut image, std::ptr::null_mut()) };
+    if !entry.is_null() {
+        // SAFETY: a mapped entry of three RVAs.
+        let mut entry = unsafe { entry.read_unaligned() };
+        // How far into the function it stands: an entry's later prologue steps have not run. A chained entry's all have.
+        let mut into = pc.wrapping_sub(image + u64::from(entry[0]));
+        for _ in 0..8 {
+            // SAFETY: the unwind information of a mapped image: four bytes, then `count` codes of two bytes,
+            // padded to four, then the chained entry if the flag says so.
+            let (head, codes) = unsafe {
+                let at = (image + u64::from(entry[2] & !1)) as *const u8;
+                let head = at.cast::<[u8; 4]>().read_unaligned();
+                (head, std::slice::from_raw_parts(at.add(4).cast::<[u8; 2]>(), usize::from(head[2])))
+            };
+            let mut k = 0;
+            while let Some(&[at, code]) = codes.get(k) {
+                let (operation, info) = (code & 15, usize::from(code >> 4));
+                let more = |n: usize| codes.get(k + n).map(|&c| u64::from(u16::from_le_bytes(c)));
+                let long = || Some(more(1)? | more(2)? << 16);
+                let (used, ran) = match operation {
+                    1 if info != 0 => (3, u64::from(at) <= into),
+                    1 | 4 | 6 | 8 => (2, u64::from(at) <= into),
+                    5 | 9 => (3, u64::from(at) <= into),
+                    _ => (1, u64::from(at) <= into),
+                };
+                if ran {
+                    match operation {
+                        0 => {
+                            registers[info] = word(registers[RSP])?;
+                            registers[RSP] += 8;
+                        }
+                        1 => registers[RSP] = registers[RSP].checked_add(if info == 0 { more(1)? * 8 } else { long()? })?,
+                        2 => registers[RSP] += info as u64 * 8 + 8,
+                        3 => registers[RSP] = registers[usize::from(head[3] & 15)].checked_sub(u64::from(head[3] >> 4) * 16)?,
+                        4 => registers[info] = word(registers[RSP].checked_add(more(1)? * 8)?)?,
+                        5 => registers[info] = word(registers[RSP].checked_add(long()?)?)?,
+                        // An interrupt's frame: not followed.
+                        10 => return None,
+                        _ => {}
+                    }
+                }
+                k += used;
+            }
+            if head[0] >> 3 & 4 == 0 {
+                break;
+            }
+            // SAFETY: as above; the chained entry follows the padded codes.
+            entry = unsafe { codes.as_ptr().add(codes.len().next_multiple_of(2)).cast::<[u32; 3]>().read_unaligned() };
+            into = u64::MAX;
+        }
+    }
+    let to = word(registers[RSP])?;
+    registers[RSP] += 8;
+    Some(to)
 }
 
 /// The program's link time and size, to match a PDB to the run that wrote the counts.
@@ -686,8 +835,7 @@ fn write_atomically(path: &std::path::Path, text: &str) -> Result<(), String> {
 #[repr(C, align(16))]
 struct AlignedContext(CONTEXT);
 
-/// Stops `handle`'s thread, reads its instruction and stack pointers and 1 KiB of its stack, and resumes
-/// it: the microseconds it was stopped, or `None` if it could not be read. Nothing here allocates, takes a
+/// Stops `handle`'s thread, reads its registers and 1 KiB of its stack (8 for a chain), and resumes it: the microseconds it was stopped, or `None` if it could not be read. Nothing here allocates, takes a
 /// lock or logs.
 fn capture(handle: HANDLE, raw: &mut Raw) -> Option<u64> {
     let mut before = 0i64;
@@ -703,17 +851,21 @@ fn capture(handle: HANDLE, raw: &mut Raw) -> Option<u64> {
         // The system wants the CONTEXT on a 16-byte boundary (x64); windows-sys declares it with an alignment
         // of 8, so on the stack it can land at 8 modulo 16 and the call fails with ERROR_NOACCESS. The
         // wrapper forces the alignment.
-        let mut aligned: AlignedContext = std::mem::zeroed();
-        let context = &mut aligned.0;
-        context.ContextFlags = CONTEXT_CONTROL_AMD64;
+        let context = &mut raw.context.0;
+        context.ContextFlags = CONTEXT_CONTROL_AMD64 | CONTEXT_INTEGER_AMD64;
         let ok = GetThreadContext(handle, context) != 0;
         raw.stack_len = 0;
         if ok {
             raw.rip = context.Rip as usize;
             raw.rsp = context.Rsp as usize;
             let mut read = 0usize;
-            ReadProcessMemory(GetCurrentProcess(), raw.rsp as *const c_void, raw.stack.as_mut_ptr().cast(), STACK_COPY, &mut read);
-            raw.stack_len = read.min(STACK_COPY) & !7;
+            let most = raw.stack.len();
+            let whole = ReadProcessMemory(GetCurrentProcess(), raw.rsp as *const c_void, raw.stack.as_mut_ptr().cast(), most, &mut read);
+            if whole == 0 && most > STACK_COPY {
+                // Near the stack's end: the short copy.
+                ReadProcessMemory(GetCurrentProcess(), raw.rsp as *const c_void, raw.stack.as_mut_ptr().cast(), STACK_COPY, &mut read);
+            }
+            raw.stack_len = read.min(most) & !7;
         }
         ResumeThread(handle);
         windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut after);
@@ -909,7 +1061,7 @@ mod tests {
         // SAFETY: a thread of this process, opened with the rights capture needs and closed below.
         let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, tid) };
         assert!(!thread.is_null());
-        let mut raw = Raw { rip: 0, rsp: 0, stack: [0; STACK_COPY], stack_len: 0 };
+        let mut raw = Raw::new(STACK_COPY);
         let stopped = capture(thread, &mut raw);
         // SAFETY: opened above.
         unsafe { windows_sys::Win32::Foundation::CloseHandle(thread) };
@@ -948,7 +1100,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
 
         let mut s = Sampler {
-            config: Config { interval: Duration::from_millis(1), hot: 8, tsv: PathBuf::new(), stalls: false },
+            config: Config { interval: Duration::from_millis(1), hot: 8, tsv: PathBuf::new(), stalls: false, chains: true },
             names: Names::default(),
             ranges: Vec::new(),
             modules_read: None,
@@ -960,7 +1112,8 @@ mod tests {
             window: Agg::default(),
             total: Agg::default(),
             over: Overhead::default(),
-            raw: Raw { rip: 0, rsp: 0, stack: [0; STACK_COPY], stack_len: 0 },
+            raw: Raw::new(CHAIN_COPY),
+            chains: HashMap::new(),
             own_tid: unsafe { GetCurrentThreadId() },
             process: unsafe { GetCurrentProcess() },
         };
@@ -1008,6 +1161,10 @@ mod tests {
         }
         assert!(tsv.starts_with("# bogdy profile v1\tinterval_us=1000 hot_threads=8 exe_stamp="), "{}", tsv.lines().next().unwrap_or(""));
         assert!(tsv.lines().any(|l| l.starts_with("M\t") && l.contains("\tdll\tntdll.dll\t")));
+        // The spinning thread's chain is unwound through its callers, not only the place it stands at.
+        let chains = s.chains_text("test");
+        let spin = chains.lines().skip(1).filter(|l| l.contains("\trun\t")).max_by_key(|l| l.split('\t').next().unwrap().parse::<u64>().unwrap());
+        assert!(spin.is_some_and(|l| l.split('\t').count() > 3 + 5), "{chains}");
         assert!(tsv.lines().any(|l| l.starts_with("L\t")));
         assert!(tsv.lines().last().is_some_and(|l| l.starts_with("P\t")));
     }

@@ -1208,7 +1208,37 @@ struct Made {
 /// FSR's context, AMD's runtime's, and what it was made for.
 struct Feature {
     context: crate::fsrfg::Context,
+    /// Durkz-AMD: a second one for the two halves of 4x ([`crate::fgmulti::Frame::halves`]); None in it: refused.
+    halves: OnceLock<Option<crate::fsrfg::Context>>,
     made_for: Made,
+}
+
+impl Feature {
+    fn halves(&self) -> Option<&crate::fsrfg::Context> {
+        self.halves
+            .get_or_init(|| {
+                // Only the network of FSR 4 (RX 9000): what older cards get instead was not looked at here, so they keep
+                // our own passes.
+                if !self.context.provider.starts_with('4') {
+                    tracing::info!(version = %self.context.provider, "frame generation: 4x by our own passes: no FSR 4 on this card");
+                    return None;
+                }
+                let made = &self.made_for;
+                let started = Instant::now();
+                let context = crate::fsrfg::Context::make([made.picture.0, made.picture.1], DXGI_FORMAT(made.picture.2), made.render, made.flags);
+                match &context {
+                    Ok(c) => tracing::info!(
+                        ms = started.elapsed().as_millis() as u64,
+                        version = %c.provider,
+                        card_memory_mb = c.memory / (1 << 20),
+                        "frame generation: 4x by FSR in each half: its context made"
+                    ),
+                    Err(why) => tracing::warn!("frame generation: 4x by FSR in each half: {why}; our own passes instead"),
+                }
+                context.ok()
+            })
+            .as_ref()
+    }
 }
 
 /// One of our pictures to show.
@@ -1605,6 +1635,8 @@ struct Presenting {
     /// V2.7, under AMD's swap chain (`BOGDY_FSR_FG_PROXY_HUDLESS`): our copy of the
     /// colour without the interface its generation reads, at rest where a shader reads it.
     proxy_hudless: Option<ID3D12Resource>,
+    /// The feature whose second context was last given this very frame's older picture (its address).
+    halves_of: Option<usize>,
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
@@ -1736,6 +1768,7 @@ impl Presenting {
             speed: crate::fgpause::Gate::new(),
             adapt: crate::fgadapt::Gate::new(),
             proxy_hudless: None,
+            halves_of: None,
         })
     }
 
@@ -2111,7 +2144,11 @@ fn make_feature(made: Made) -> Option<Feature> {
         card_memory_mb = context.memory / (1 << 20),
         "FSR frame generation: context made"
     );
-    Some(Feature { context, made_for: made })
+    let feature = Feature { context, halves: OnceLock::new(), made_for: made };
+    if crate::fgmulti::halves_wanted(asked()) {
+        feature.halves();
+    }
+    Some(feature)
 }
 
 /// A plane the title lays over its picture (a title texture's host copy)
@@ -2713,15 +2750,19 @@ pub(crate) fn present(
     let inputs_before = inputs_before.filter(|b| b.2 == inputs.render && b.0.made_for == inputs.copies.made_for);
     let title_dt = Duration::from_secs_f32((inputs.frame_ms / 1e3).clamp(0.0, 1.0));
     let mut written = 0u32;
-    // The camera moves: a third of a degree or a few centimetres from the frame before.
+    // The camera goes fast: two degrees or a third of a metre from the frame before.
     let moving = p.earlier.as_ref().is_some_and(|before| {
         let (a, b) = (&before.to_world, &view.to_world);
-        let turned = (0..3).any(|row| (0..3).map(|k| a[row][k] * b[row][k]).sum::<f64>() < 0.99998);
-        turned || (0..3).map(|k| (a[3][k] - b[3][k]).powi(2)).sum::<f64>() > 0.0025
+        let turned = (0..3).any(|row| (0..3).map(|k| a[row][k] * b[row][k]).sum::<f64>() < 0.9994);
+        turned || (0..3).map(|k| (a[3][k] - b[3][k]).powi(2)).sum::<f64>() > 0.09
     });
     let p_earlier = p.earlier.as_ref().map(|v| v.to_world);
     let back = p.earlier.as_ref().map(|was| view.back_to(was, inputs.planes.map(f64::from)));
+    let forth = p.earlier.as_ref().map(|was| was.back_to(&view, inputs.planes.map(f64::from)));
     let (fence, value) = (p.fence.clone(), p.sent + 1);
+    let axes_before = p.earlier.as_ref().map(View::axes);
+    let halves_of = p.halves_of.take().filter(|_| !reset);
+    let halved = std::cell::Cell::new(None);
     let mut to_keep = None;
     let ran = p.run(host, |list| {
         if feature.is_none() {
@@ -2838,10 +2879,7 @@ pub(crate) fn present(
                 // V3.0 C: the check of FSR's extra outputs and our warps (the
                 // colour without the interface still where a shader reads it).
                 if let Some(m) = multi.as_ref().filter(|_| failure.is_none()) {
-                    m.after_generate(
-                        host,
-                        list,
-                        &crate::fgmulti::Inputs {
+                    let given = crate::fgmulti::Inputs {
                             kept: &pictures.kept,
                             earlier: earlier.map(|(earlier, _)| earlier),
                             generated: &pictures.generated,
@@ -2854,8 +2892,30 @@ pub(crate) fn present(
                             depth_before: inputs_before.as_ref().map(|b| &b.0.depth),
                             jitter: [inputs.jitter, inputs_before.as_ref().map_or(inputs.jitter, |b| b.1)],
                             back,
-                        },
-                    );
+                            forth,
+                    };
+                    let halves = || {
+                        // (After a cut there is no older picture: our passes.)
+                        if reset || !crate::fgmulti::halves_wanted(m.plan.shown.len() as u32) || given.earlier.is_none() || given.depth_before.is_none() || given.hudless.is_some() {
+                            return false;
+                        }
+                        let Some(context) = feature.halves() else { return false };
+                        let of = Arc::as_ptr(feature) as usize;
+                        match m.halves(host, list, &given, context, &frame, axes_before, halves_of != Some(of)) {
+                            Ok(()) => {
+                                halved.set(Some(of));
+                                true
+                            }
+                            Err(why) => {
+                                static SAID: AtomicBool = AtomicBool::new(false);
+                                if !SAID.swap(true, Relaxed) {
+                                    tracing::warn!("frame generation: 4x by FSR in each half: {why}; our own passes instead (said once)");
+                                }
+                                false
+                            }
+                        }
+                    };
+                    m.after_generate(host, list, &given, &halves);
                 }
                 if let Some(hudless) = hudless.as_ref().filter(|_| proxy_copy.is_none()) {
                     list.ResourceBarrier(&[transition(
@@ -2886,6 +2946,7 @@ pub(crate) fn present(
             to_keep = keep::record(host, list, &all, moving, &text, &fence, value);
         }
     });
+    p.halves_of = halved.get().filter(|_| ran);
     if let Some(kept) = to_keep.filter(|_| ran) {
         kept.sent();
     }

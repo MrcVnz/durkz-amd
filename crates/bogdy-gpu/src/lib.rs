@@ -40,6 +40,7 @@ pub use framecsv::mark as frame_mark;
 mod hangring;
 #[cfg(test)]
 mod dred_bench;
+pub mod heapprof;
 mod heaps;
 mod refill;
 mod sparse;
@@ -149,6 +150,7 @@ mod loopreport;
 pub mod object;
 pub mod overlay;
 mod perf_flags;
+pub use perf_flags::ab;
 pub mod cpuprofile;
 pub mod allocrate;
 pub mod threadcap;

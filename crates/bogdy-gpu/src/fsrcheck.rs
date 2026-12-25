@@ -215,14 +215,15 @@ pub(crate) fn tick(amd: bool, fg: impl FnOnce() -> Option<String>) {
         return;
     }
     let flags = FLAGS.load(Relaxed);
-    let w = Window {
+    let upscales = UPSCALES.swap(0, Relaxed);
+    let mut w = Window {
         seconds: (now + EVERY_MS - next) as f64 / 1000.0,
         presents: PRESENTS.swap(0, Relaxed),
-        upscales: UPSCALES.swap(0, Relaxed),
+        upscales,
         render: unpack(RENDER.load(Relaxed)),
         output: unpack(OUTPUT.load(Relaxed)),
         flags: (flags != 0).then_some(((flags >> 32) as u32 & 0x7FFF_FFFF, flags as u32)),
-        version: crate::fsr::version(),
+        version: None,
         generated: GENERATED.swap(0, Relaxed),
         fg_frames: FG_FRAMES.swap(0, Relaxed),
         resets: RESETS.swap(0, Relaxed),
@@ -232,6 +233,8 @@ pub(crate) fn tick(amd: bool, fg: impl FnOnce() -> Option<String>) {
     if w.upscales == 0 && w.fg.is_none() {
         return;
     }
+    // Last: with no FSR context yet, AMD's runtime is asked.
+    w.version = crate::fsr::version();
     tracing::info!("{}", line(&w));
 }
 
