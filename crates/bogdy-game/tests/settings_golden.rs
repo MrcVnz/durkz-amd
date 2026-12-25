@@ -114,6 +114,8 @@ const REWORDED_ABOUT: &[(&str, &str)] = &[
     // AMD-only wording of the frame generation rows.
     ("frame_generation", "809aa6e3"),
     ("frame_generator", "809aa6e3"),
+    // Says the runner's own name, not one that sounds like an edition of the game.
+    ("discord_presence", "after 725e586b"),
 ];
 
 /// `line` with its `about` text replaced by a marker when its key is in [`REWORDED_ABOUT`].

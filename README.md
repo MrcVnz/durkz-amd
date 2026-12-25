@@ -4,7 +4,15 @@ Durkz-AMD is a local AMD focused fork of the VIctory Bogdy V3 engine source. It 
 
 The fork keeps its own cache, settings, saves and logs under `%LOCALAPPDATA%\DurkzAMD`. The start scripts also refuse to build or prepare while either Durkz-AMD or VIctory Bogdy is running, because both runners target the same game process.
 
-No game files are included. Use your own authorized game installation.
+## Legal
+
+Durkz-AMD is an unofficial, community project. It is not made, endorsed, sponsored or approved by Rockstar Games, Take-Two Interactive, Microsoft, Sony or AMD, and has no connection with them. Grand Theft Auto, GTA, Xbox, PlayStation, Radeon and other names are trademarks of their owners, used here only to say what the program works with.
+
+What this repository does not contain: the game, its executable, its models, textures, sound, music, video or text, console system files, or keys. It gives no way to download or unlock the game. You need your own legally obtained copy, and following the law and the terms that apply to it where you live is up to you.
+
+What the runner does to the game: your installation is only read, its files are not changed. To start the game, the runner makes a lightly modified working copy of its executable in the runner's own folder on your PC, which is not sent anywhere. While the game runs, it does replace or adjust parts of it in memory, such as system calls, graphics programs and some functions, so that it works on this hardware.
+
+What was made by studying the game: many files under `shaders` are HLSL made from a translation of the game's own shader programs and then changed to run on Radeon cards, and a few functions in the source reproduce the behaviour of the game's own. The GPL licence of this repository covers the work of its authors. It grants no rights over anything that belongs to the game's owners.
 
 ## Source layout
 
@@ -23,7 +31,7 @@ The engine source originates from [VIctory Bogdy](https://git.victorybogdy.com/v
 - AMD Radeon RX 6000 or newer, Direct3D 12 feature level 12_0 and Shader Model 6.6
 - x86-64 CPU with AVX2, BMI1/2 and FMA
 - Windows 10/11 x64, Rust toolchain pinned by `rust-toolchain.toml`, Visual Studio Build Tools with C++ and Windows SDK, PowerShell 7
-- Your own authorized copy of the game
+- Your own legally obtained copy of the game
 
 NVIDIA and Intel GPUs are not supported by this AMD runner.
 

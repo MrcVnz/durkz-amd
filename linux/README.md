@@ -17,7 +17,7 @@ only starts this package's `linux/play.sh`. Without it, you start the game from 
   newer (unpack it into `~/.local/share/Steam/compatibilitytools.d`), or an official Proton from Steam
   (Proton Experimental, or Proton 10 or newer). `PROTONPATH` picks one.
 - `bash`, `curl`, `cabextract`, `sha256sum`; `vulkan-tools` or `pciutils` to name the card.
-- The Windows release ZIP, extracted whole into a writable folder, and your own game files.
+- The Windows release ZIP, extracted whole into a writable folder, and the files of your own legally obtained copy of the game (see "Legal" in the main README).
 
 ## Start
 

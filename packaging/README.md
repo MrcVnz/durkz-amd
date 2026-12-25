@@ -8,8 +8,12 @@ The package contains the Durkz-AMD runner, its scripts, shader replacements and 
 
 Durkz-AMD stores data and settings under `%LOCALAPPDATA%\DurkzAMD\data`, its cache under `%LOCALAPPDATA%\DurkzAMD\bogdy-cache`, and logs under `%LOCALAPPDATA%\DurkzAMD\amd-preload-v1\logs`.
 
-Requirements: Windows x64, a CPU with AVX2/BMI2/FMA, an AMD Radeon RX 6000 or newer, PowerShell 7, the x64 Visual C++ Redistributable and an authorized local game installation. NVIDIA and Intel GPUs are unsupported.
+Requirements: Windows x64, a CPU with AVX2/BMI2/FMA, an AMD Radeon RX 6000 or newer, PowerShell 7, the x64 Visual C++ Redistributable and a local installation of your own legally obtained copy of the game. NVIDIA and Intel GPUs are unsupported.
 
 Linux under Proton is experimental. See `linux/README.md`.
+
+## Legal
+
+Durkz-AMD is an unofficial, community project. It is not made, endorsed, sponsored or approved by Rockstar Games, Take-Two Interactive, Microsoft, Sony or AMD, and has no connection with them. Grand Theft Auto, GTA, Xbox, PlayStation, Radeon and other names are trademarks of their owners, used here only to say what the program works with. The package does not contain the game or any way to get it: you need your own legally obtained copy. The runner does not change the files of your installation. It works from a lightly modified copy of the executable, made on your PC, and adjusts the game in memory while it runs.
 
 Licenses and source credits: `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.txt` and `licenses/THIRD-PARTY.txt`.

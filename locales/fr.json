@@ -215,7 +215,7 @@
     "setting.directional_screen_space_shadow_quality.label": "Ombres du soleil en espace écran",
     "setting.directional_shadow_quality.about": "Qualité des ombres du soleil.",
     "setting.directional_shadow_quality.label": "Qualité des ombres du soleil",
-    "setting.discord_presence.about": "Affiche sur ton profil Discord que tu joues à BY BOGDY 6 PC EDITION. Local uniquement : passe par le pipe de l'application Discord de ce PC (nécessite PowerShell 7), aucun autre accès réseau.",
+    "setting.discord_presence.about": "Affiche sur ton profil Discord que tu joues avec Durkz-AMD. Local uniquement : passe par le pipe de l'application Discord de ce PC (nécessite PowerShell 7), aucun autre accès réseau.",
     "setting.discord_presence.label": "Discord Rich Presence",
     "setting.display_mode.about": "Sans bordure : occupe tout l'écran avec Direct Flip et Alt+Tab instantané (défaut). Fenêtré : fenêtre classique déplaçable avec un cadre. Alt+Entrée bascule en jeu.",
     "setting.display_mode.label": "Mode de fenêtre",

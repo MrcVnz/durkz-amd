@@ -303,3 +303,7 @@ and listed in licenses\THIRD-PARTY.txt. The Visual C++ runtime is not included (
 
 Durkz-AMD is a modified version of VIctory Bogdy (GPL-3.0). From 2026-12-24 its F9 and F10 panels have their own name,
 logo and colours, and the frame generator called "Bogdy (experimental)" upstream is shown as "Experimental".
+
+## Trademarks and the game
+
+Durkz-AMD is an unofficial, community project. It is not made, endorsed, sponsored or approved by Rockstar Games, Take-Two Interactive, Microsoft, Sony or AMD, and has no connection with them. Grand Theft Auto, GTA, Xbox, PlayStation, Radeon and other names are trademarks of their owners, used here only to say what the program works with. See "Legal" in `README.md`.
