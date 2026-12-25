@@ -106,7 +106,7 @@ trazado de rayos por hardware; con OTHER borra `BOGDY_GPU_VENDOR`. Para que la p
 | VICTORY_SKIP_INTRO | off | `1`/on = salta los videos de arranque (fila F10 Imagen "Saltar videos de introduccion"); al inicio. V2.6 (#87): `0`/off, o `skip_intro = off` escrito en settings.ini, hace ademas que PLAY_AMD.ps1 / play.sh no pasen `-skipToIIS` (se ve la intro del juego); con `default` o sin valor se arranca como antes |
 | VICTORY_SKIP_INTRO_LIST | `#3840x2160x450` | videos a saltar con `VICTORY_SKIP_INTRO`: nombres (`*` al final = prefijo) o forma `#ANCHOxALTOxFRAMES`; el juego abre los videos sin nombre legible, por eso el defecto es la forma del video de arranque |
 | VICTORY_PICTURE_MODE | (settings.ini `picture_mode`) | modo Xbox Series S/X: consola (`PLAY_AMD.ps1`), salida (`ENV_AMD.ps1`, `BOGDY_RESOLUTION`) y opciones (motor: gana sobre settings.ini). El launcher lo envia solo si se elige un modo en su lista |
-| BOGDY_OVERLAY_THEME | bogdy | tema del overlay (bogdy, ember, paper, ink, obsidian; tokens ;accent=#rrggbb) |
+| BOGDY_OVERLAY_THEME | durkz | tema del overlay (durkz, ember, paper, ink, obsidian; tokens ;accent=#rrggbb) |
 
 En AMD F10 solo ofrece FSR, FSR FG (2x), Anti-Lag 2, version FSR, FSR sin HUD; en NVIDIA solo DLSS, DLSS FG, Reflex,
 preset DLSS, Ray Reconstruction, Frame Warp, filtro de nitidez; el resto es comun. Las filas que fija el launcher se
@@ -750,6 +750,6 @@ Experimental y apagado por defecto: con los valores por defecto C genera igual q
 |---|---|---|
 | BOGDY_FSR_FG_GENERATED | 1 | Fotogramas que se piden a la FG de AMD FSR por cada real (`numGeneratedFrames`, 1-3). Si el runtime no acepta mas de uno se vuelve a 1 al momento, para esa partida, y se dice en el log. Bajo la cadena de intercambio de AMD (que genera ella sola, y donde puede grabar `bogdy-fg-worker`) no hay salidas extra |
 | BOGDY_FG_OWN_MULTI | apagado (`1`) | 3x/4x propio: el fotograma de FSR en el centro y los demas deformados por el motor con los vectores de movimiento del juego |
-| BOGDY_FG_KEEP | 0 | Guarda en `%LOCALAPPDATA%\DurkzAMD\fg-frames`, tantas veces, dos imagenes seguidas del generador "Bogdy" y sus entradas (diagnostico) |
-| BOGDY_FG_SHOW_QUEUE | 1 | Con el ritmo propio (generador "Bogdy"), las imagenes se muestran desde una cola de la GPU aparte; `0`: la cola grafica del juego, como antes |
-| BOGDY_FG_OWN_MULTI_MIN_FPS | 30 (el paquete AMD: 20 con el generador "Bogdy") | FPS base minimos del 3x/4x propio, generador "Bogdy" (20-240); por debajo vuelve a 2x |
+| BOGDY_FG_KEEP | 0 | Guarda en `%LOCALAPPDATA%\DurkzAMD\fg-frames`, tantas veces, dos imagenes seguidas del generador "Experimental" y sus entradas (diagnostico) |
+| BOGDY_FG_SHOW_QUEUE | 1 | Con el ritmo propio (generador "Experimental"), las imagenes se muestran desde una cola de la GPU aparte; `0`: la cola grafica del juego, como antes |
+| BOGDY_FG_OWN_MULTI_MIN_FPS | 30 (el paquete AMD: 20 con el generador "Experimental") | FPS base minimos del 3x/4x propio, generador "Experimental" (20-240); por debajo vuelve a 2x |

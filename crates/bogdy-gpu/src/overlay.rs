@@ -44,10 +44,10 @@ pub enum Tone {
     Later,
     /// A colour of its own (the performance panel's memory pools).
     Rgb([u8; 3]),
-    /// The brand's gold (`VIctory Bogdy`).
+    /// The brand's blue (`Durkz-AMD`).
     Brand,
-    /// The second accent, sunset pink (`BY BOGDY`).
-    Sunset,
+    /// The second accent (`BY DURKZ`).
+    Second,
 }
 
 /// What a row is, which sets its height and its background.
@@ -339,19 +339,18 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 }
 
 impl OverlayPalette {
-    /// VIctory Bogdy's own (the default): the launcher's dark luxury ground
-    /// (#0A0A0C to #141317), ivory text, gold accent ([`theme`]).
-    const BOGDY: Self = Self {
+    /// Durkz-AMD's own (the default): [`theme`].
+    const DURKZ: Self = Self {
         bg: theme::GROUND_BOTTOM,
         bg_elevated: theme::GROUND_TOP,
-        surface: [0x13, 0x12, 0x16],
+        surface: [0x13, 0x19, 0x23],
         surface_hover: theme::LIFT,
         border: theme::RULE,
         border_strong: theme::HAIRLINE,
         fg: theme::IVORY,
         fg_muted: theme::DIM,
-        fg_subtle: [0x6E, 0x6A, 0x63],
-        accent: theme::GOLD,
+        fg_subtle: [0x66, 0x70, 0x80],
+        accent: theme::ACCENT,
         ok: theme::SAGE,
         warn: theme::AMBER,
         danger: theme::ROSE,
@@ -455,7 +454,8 @@ impl OverlayPalette {
 
     fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "bogdy" => Some(Self::BOGDY),
+            // ("bogdy": the name the default had before.)
+            "durkz" | "bogdy" => Some(Self::DURKZ),
             "ember" => Some(Self::EMBER),
             "obsidian" => Some(Self::OBSIDIAN),
             "paper" => Some(Self::PAPER),
@@ -467,7 +467,7 @@ impl OverlayPalette {
     }
 
     fn parse(spec: &str) -> Self {
-        let mut p = Self::BOGDY;
+        let mut p = Self::DURKZ;
         for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some((key, val)) = part.split_once('=') {
                 if key.eq_ignore_ascii_case("preset") {
@@ -519,7 +519,7 @@ fn palette() -> &'static OverlayPalette {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| OverlayPalette::parse(&s))
-            .unwrap_or(OverlayPalette::BOGDY)
+            .unwrap_or(OverlayPalette::DURKZ)
     })
 }
 
@@ -539,7 +539,7 @@ fn tone(t: Tone) -> [u8; 3] {
         Tone::Later => p.warn,
         Tone::Rgb(colour) => colour,
         Tone::Brand => p.accent,
-        Tone::Sunset => theme::SUNSET,
+        Tone::Second => theme::ACCENT_DEEP,
     }
 }
 
@@ -1201,8 +1201,9 @@ mod theme_tests {
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);
-        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::BOGDY);
-        assert_eq!(OverlayPalette::parse("bogdy"), OverlayPalette::BOGDY);
+        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::DURKZ);
+        assert_eq!(OverlayPalette::parse("bogdy"), OverlayPalette::DURKZ);
+        assert_eq!(OverlayPalette::parse("durkz"), OverlayPalette::DURKZ);
 
         let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
         assert_eq!(custom.bg, [0x10, 0x10, 0x10]);

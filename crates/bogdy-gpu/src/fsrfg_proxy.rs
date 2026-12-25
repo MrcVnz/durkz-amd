@@ -114,7 +114,7 @@ pub(crate) fn proxy_asked() -> bool {
         // V3.1 C: the "Bogdy" generator (experimental) runs its 3x/4x on the
         // layer's own pacer; AMD's swap chain would skip it.
         None if bogdy_core::fgmulti::bogdy_chosen() => {
-            tracing::info!("FSR frame generation: Bogdy generator chosen, AMD's swap chain not made (the layer's own pacer)");
+            tracing::info!("FSR frame generation: Experimental generator chosen, AMD's swap chain not made (the layer's own pacer)");
             false
         }
         None if crate::host::host().is_none() => return false,

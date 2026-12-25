@@ -93,17 +93,17 @@ fn bogdy() -> bool {
 /// The multiplier the last frame showed (0: none of ours yet).
 static SHOWN_NOW: AtomicU32 = AtomicU32::new(0);
 
-/// For the overlay and the menu: what the last frame showed, e.g. `4x Bogdy`
-/// or `2x FSR (Bogdy, base under 30 fps)`.
+/// For the overlay and the menu: what the last frame showed, e.g. `4x Experimental`
+/// or `2x FSR (Experimental, base under 30 fps)`.
 pub(crate) fn shown_label() -> String {
     label_for(SHOWN_NOW.load(Relaxed), bogdy(), config().min_fps)
 }
 
 fn label_for(shown: u32, bogdy: bool, min_fps: f32) -> String {
     match shown {
-        0 | 1 | 2 if bogdy => format!("2x FSR (Bogdy, base under {min_fps:.0} fps)"),
+        0 | 1 | 2 if bogdy => format!("2x FSR (Experimental, base under {min_fps:.0} fps)"),
         0 | 1 | 2 => "2x FSR".to_owned(),
-        n if bogdy => format!("{n}x Bogdy"),
+        n if bogdy => format!("{n}x Experimental"),
         n => format!("{n}x FSR"),
     }
 }
@@ -177,7 +177,7 @@ pub(crate) fn status_note(asked: u32) -> String {
     }
     let how = if bogdy() {
         format!(
-            "Bogdy (experimental) 3x/4x (FSR + warp) from a {:.0} fps base, 2x under it; showing {}",
+            "Experimental 3x/4x (FSR + warp) from a {:.0} fps base, 2x under it; showing {}",
             c.min_fps,
             shown_label()
         )
@@ -733,14 +733,14 @@ pub(crate) fn begin(
             if s.own_on {
                 tracing::warn!(
                     base_fps = format_args!("{base_fps:.1}"),
-                    "frame generation, Bogdy: base rate {base_fps:.1} fps, back over {:.0}: {}x",
+                    "frame generation, Experimental: base rate {base_fps:.1} fps, back over {:.0}: {}x",
                     c.min_fps * 1.1,
                     each + 1
                 );
             } else {
                 tracing::warn!(
                     base_fps = format_args!("{base_fps:.1}"),
-                    "frame generation, Bogdy: base rate {base_fps:.1} fps, under {:.0}: 2x (FSR's frame) until it is back over {:.0}",
+                    "frame generation, Experimental: base rate {base_fps:.1} fps, under {:.0}: 2x (FSR's frame) until it is back over {:.0}",
                     c.min_fps,
                     c.min_fps * 1.1
                 );
@@ -3140,9 +3140,9 @@ mod tests {
 
     #[test]
     fn should_label_what_is_shown_for_the_overlay() {
-        assert_eq!(label_for(4, true, 30.0), "4x Bogdy");
-        assert_eq!(label_for(3, true, 30.0), "3x Bogdy");
-        assert_eq!(label_for(2, true, 30.0), "2x FSR (Bogdy, base under 30 fps)");
+        assert_eq!(label_for(4, true, 30.0), "4x Experimental");
+        assert_eq!(label_for(3, true, 30.0), "3x Experimental");
+        assert_eq!(label_for(2, true, 30.0), "2x FSR (Experimental, base under 30 fps)");
         assert_eq!(label_for(2, false, 30.0), "2x FSR");
     }
 

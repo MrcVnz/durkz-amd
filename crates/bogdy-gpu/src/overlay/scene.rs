@@ -1,4 +1,4 @@
-//! VIctory Bogdy V2.3: free-positioned panels (rounded cards, gradients,
+//! Free-positioned panels (rounded cards, gradients,
 //! neon glows, proportional system type), for the F10 settings menu and the
 //! F9 performance panel. A [`Scene`] is laid out in logical units (pixels at
 //! 1080p / 100%) and rasterized on the processor at the scale the output asks
@@ -71,7 +71,7 @@ pub enum Item {
     Paragraph { x: f32, y: f32, width: f32, pitch: f32, lines: usize, text: String, size: f32, colour: Rgb },
     /// Parts in a row, centred on `y`; `align` says what `x` is.
     Flow { x: f32, y: f32, align: Align, gap: f32, parts: Vec<Part> },
-    /// The BOGDY VI logo, scaled into `area` (a small embedded sprite; nothing
+    /// The Durkz logo, scaled into `area` (a small embedded sprite; nothing
     /// is drawn if it cannot be loaded).
     Logo { area: Area, alpha: f32 },
 }
@@ -119,7 +119,7 @@ impl Scene {
         self.items.push(Item::Flow { x, y, align, gap, parts });
     }
 
-    /// The BOGDY VI logo in `area`.
+    /// The Durkz logo in `area`.
     pub fn logo(&mut self, area: Area) {
         self.items.push(Item::Logo { area, alpha: 1.0 });
     }
@@ -145,7 +145,7 @@ impl Scene {
 const LOGO_SIDE: usize = 128;
 /// The logo as straight RGBA, `LOGO_SIDE` squared (the official artwork's black
 /// ground turned into alpha by luminance).
-static LOGO_RGBA: &[u8] = include_bytes!("../../assets/bogdy-vi-logo-128.rgba");
+static LOGO_RGBA: &[u8] = include_bytes!("../../assets/durkz-logo-128.rgba");
 
 /// The logo's pixels, or `None` (logged once) if the embedded data is not the
 /// size it should be: the menus then simply show no logo.
@@ -508,7 +508,7 @@ mod tests {
     fn the_logo_sprite_is_the_size_it_says_and_has_a_shape() {
         assert_eq!(LOGO_RGBA.len(), LOGO_SIDE * LOGO_SIDE * 4);
         assert!(logo_pixels().is_some());
-        // The corners (outside the diamond) are clear; a good part of the
+        // The corners (outside the mark) are clear; a good part of the
         // sprite is visible.
         let (_, corner) = sample_logo(LOGO_RGBA, 64, 64, 0, 0);
         assert!(corner < 0.05, "{corner}");

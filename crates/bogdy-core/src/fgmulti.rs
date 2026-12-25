@@ -110,11 +110,11 @@ pub fn offers_multiplier(text: &str, most: u32) -> bool {
 pub fn warning(es: bool) -> &'static str {
     if es {
         "Experimental (V3.0 C): 3x/4x añade artefactos (bordes, HUD, objetos rápidos) y no baja la latencia: \
-         el juego responde a su fps base, no a los fps mostrados. Generador Bogdy (experimental): pide 30 fps de base o más; \
+         el juego responde a su fps base, no a los fps mostrados. Generador Experimental: pide 30 fps de base o más; \
          cuanto más baja la base, más artefactos; por debajo de 30 pasa solo a 2x y vuelve a 3x/4x al subir. Apagado por defecto."
     } else {
         "Experimental (V3.0 C): 3x/4x adds artifacts (edges, HUD, fast objects) and does not lower latency: \
-         the game responds at its base frame rate, not the shown one. Bogdy generator (experimental): needs a 30 fps base or more; \
+         the game responds at its base frame rate, not the shown one. Experimental generator: needs a 30 fps base or more; \
          the lower the base, the more artifacts; under 30 it goes to 2x by itself and back to 3x/4x when it rises. Off by default."
     }
 }

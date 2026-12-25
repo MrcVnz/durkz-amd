@@ -28,7 +28,7 @@ pub(super) const TRACK_END: f32 = 990.0;
 pub(super) const RESET_START: f32 = 1010.0;
 pub(super) const RESET_END: f32 = 1076.0;
 const CLOSE: Area = area(1190.0, 26.0, 34.0, 34.0);
-/// Where the wordmark starts: right of the BOGDY VI logo in the header.
+/// Where the wordmark starts: right of the Durkz logo in the header.
 const WORDMARK_X: f32 = 90.0;
 
 /// A badge's words and colour: how the row's change is applied.
@@ -132,19 +132,16 @@ pub(super) fn hit(point: [f32; 2], categories: usize, rows: usize) -> Option<Hit
 fn wordmark(s: &mut Scene, subtitle: &str) {
     s.logo(area(14.0, 12.0, 64.0, 64.0));
     s.flow(WORDMARK_X, 34.0, Align::Left, 10.0, vec![
-        Part::Text { text: "VICTORY".into(), size: 30.0, weight: Weight::Display, colour: neon::IVORY, spacing: 3.0 },
-        Part::Text { text: "AMD".into(), size: 30.0, weight: Weight::Display, colour: neon::GOLD, spacing: 3.0 },
-        Part::Gap(4.0),
-        Part::Chip { text: "BY BOGDY".into(), size: 14.0, colour: neon::PINK },
+        Part::Text { text: "DURKZ".into(), size: 30.0, weight: Weight::Display, colour: neon::IVORY, spacing: 3.0 },
+        Part::Text { text: "AMD".into(), size: 30.0, weight: Weight::Display, colour: neon::ACCENT, spacing: 3.0 },
     ]);
     s.text(WORDMARK_X + 2.0, 64.0, subtitle, 14.0, Weight::Semibold, neon::DIM, Align::Left);
 }
 
 fn header(s: &mut Scene, v: &View) {
-    s.rect(area(0.0, 0.0, WIDTH, HEADER), 0.0, Paint::Horizontal(neon::CARD_LIFT, neon::GROUND_TOP));
-    s.rect(area(0.0, 0.0, WIDTH / 2.0, 3.0), 0.0, Paint::Horizontal(neon::GOLD, neon::PINK));
-    s.rect(area(WIDTH / 2.0, 0.0, WIDTH / 2.0, 3.0), 0.0, Paint::Horizontal(neon::PINK, neon::CYAN));
+    s.rect(area(0.0, 0.0, WIDTH, HEADER), 0.0, Paint::Solid(neon::SIDE));
     s.rect(area(0.0, HEADER - 1.0, WIDTH, 1.0), 0.0, Paint::Solid(neon::LINE));
+    s.rect(area(0.0, HEADER - 2.0, SIDE, 2.0), 0.0, Paint::Horizontal(neon::ACCENT, neon::ACTIVE));
     wordmark(s, &v.subtitle);
     let mut parts = Vec::new();
     for (i, (text, colour)) in v.chain.iter().enumerate() {
@@ -157,8 +154,8 @@ fn header(s: &mut Scene, v: &View) {
     if let Some(pending) = &v.pending {
         s.flow(1172.0, 62.0, Align::Right, 0.0, vec![Part::Chip { text: pending.clone(), size: 13.0, colour: neon::AMBER }]);
     }
-    s.rect(CLOSE, 8.0, Paint::Solid(neon::CARD));
-    s.border(CLOSE, 8.0, neon::LINE, 1.0);
+    s.rect(CLOSE, 4.0, Paint::Solid(neon::CARD));
+    s.border(CLOSE, 4.0, neon::LINE, 1.0);
     s.text(CLOSE.x + CLOSE.w / 2.0, CLOSE.y + CLOSE.h / 2.0 - 2.0, "\u{00D7}", 24.0, Weight::Regular, neon::TEXT, Align::Center);
 }
 
@@ -168,9 +165,8 @@ fn sidebar(s: &mut Scene, v: &View) {
     for (i, &(name, active)) in v.categories.iter().enumerate() {
         let a = category_area(i);
         if active {
-            s.glow(a, 10.0, 12.0, neon::PINK, 0.22);
-            s.rect(a, 10.0, Paint::Horizontal(neon::CARD_LIFT, neon::CARD));
-            s.rect(area(a.x, a.y + 8.0, 4.0, a.h - 16.0), 2.0, Paint::Vertical(neon::PINK, neon::VIOLET));
+            s.rect(a, 4.0, Paint::Horizontal(neon::CARD_LIFT, neon::CARD));
+            s.rect(area(a.x, a.y, 3.0, a.h), 0.0, Paint::Vertical(neon::ACCENT, neon::ACTIVE));
         }
         let (weight, colour) = if active { (Weight::Bold, neon::IVORY) } else { (Weight::Regular, neon::TEXT) };
         s.text_max(a.x + 18.0, a.y + a.h / 2.0, name, 17.0, weight, colour, a.w - 26.0);
@@ -181,17 +177,16 @@ fn row(s: &mut Scene, slot: usize, r: &RowView, selected: bool) {
     let a = row_area(slot);
     let middle = a.y + a.h / 2.0;
     if selected {
-        s.glow(a, 10.0, 12.0, if r.editing { neon::GOLD } else { neon::PINK }, 0.28);
-        s.rect(a, 10.0, Paint::Horizontal(neon::CARD_LIFT, neon::CARD));
-        s.border(a, 10.0, if r.editing { neon::GOLD } else { neon::PINK }, 0.8);
-        s.rect(area(a.x, a.y + 9.0, 4.0, a.h - 18.0), 2.0, Paint::Solid(neon::PINK));
+        s.rect(a, 4.0, Paint::Horizontal(neon::CARD_LIFT, neon::CARD));
+        s.border(a, 4.0, if r.editing { neon::ACCENT } else { neon::ACTIVE }, 0.8);
+        s.rect(area(a.x, a.y, 3.0, a.h), 0.0, Paint::Vertical(neon::ACCENT, neon::ACTIVE));
     } else {
-        s.rect(a, 10.0, Paint::Solid(neon::CARD));
+        s.rect(a, 4.0, Paint::Solid(neon::CARD));
     }
     let (weight, colour) = if selected { (Weight::Bold, neon::IVORY) } else { (Weight::Semibold, neon::TEXT) };
     s.text_max(a.x + 18.0, middle, r.label.as_str(), 17.0, weight, colour, ARROW_LEFT - a.x - 30.0);
     let value_colour = if r.editing {
-        neon::GOLD
+        neon::ACCENT
     } else if r.quiet {
         neon::DIM
     } else {
@@ -202,16 +197,16 @@ fn row(s: &mut Scene, slot: usize, r: &RowView, selected: bool) {
         let track = area(TRACK_START, middle - 3.0, TRACK_END - TRACK_START, 6.0);
         s.rect(track, 3.0, Paint::Solid(neon::LINE));
         let x = TRACK_START + (TRACK_END - TRACK_START) * mark.clamp(0.0, 1.0);
-        s.rect(area(track.x, track.y, x - track.x, track.h), 3.0, Paint::Horizontal(neon::VIOLET, neon::CYAN));
+        s.rect(area(track.x, track.y, x - track.x, track.h), 3.0, Paint::Horizontal(neon::ACTIVE, neon::ACCENT));
         let knob = area(x - 8.0, middle - 8.0, 16.0, 16.0);
-        s.glow(knob, 8.0, 8.0, neon::CYAN, 0.5);
+        s.glow(knob, 8.0, 8.0, neon::ACCENT, 0.35);
         s.rect(knob, 8.0, Paint::Solid(neon::IVORY));
         let reset = area(RESET_START, middle - 13.0, RESET_END - RESET_START, 26.0);
         s.border(reset, 13.0, neon::LINE, 1.0);
         s.text(reset.x + reset.w / 2.0, middle, "Reset", 13.0, Weight::Semibold, neon::TEXT, Align::Center);
     } else {
         if r.arrows {
-            let arrow = if selected { neon::PINK } else { neon::DIM };
+            let arrow = if selected { neon::ACTIVE } else { neon::DIM };
             for (x, glyph) in [(ARROW_LEFT, "\u{2039}"), (ARROW_RIGHT, "\u{203A}")] {
                 s.text(x + ARROW_W / 2.0, middle - 2.0, glyph, 26.0, Weight::Bold, arrow, Align::Center);
             }
@@ -234,10 +229,10 @@ fn row(s: &mut Scene, slot: usize, r: &RowView, selected: bool) {
 
 fn detail(s: &mut Scene, v: &View) {
     let a = area(ROW_X, 566.0, ROW_W, 172.0);
-    s.rect(a, 12.0, Paint::Vertical(neon::CARD, neon::GROUND_TOP));
-    s.border(a, 12.0, neon::LINE, 1.0);
-    s.rect(area(a.x + 18.0, a.y, 90.0, 2.0), 1.0, Paint::Horizontal(neon::GOLD, neon::PINK));
-    s.text_max(a.x + 18.0, a.y + 22.0, v.name.as_str(), 17.0, Weight::Bold, neon::GOLD, a.w - 36.0);
+    s.rect(a, 4.0, Paint::Vertical(neon::CARD, neon::GROUND_TOP));
+    s.border(a, 4.0, neon::LINE, 1.0);
+    s.rect(area(a.x + 18.0, a.y, 90.0, 2.0), 1.0, Paint::Horizontal(neon::ACCENT, neon::ACTIVE));
+    s.text_max(a.x + 18.0, a.y + 22.0, v.name.as_str(), 17.0, Weight::Bold, neon::ACCENT, a.w - 36.0);
     s.items.push(bogdy_gpu::overlay::scene::Item::Paragraph {
         x: a.x + 18.0,
         y: a.y + 49.0,
@@ -255,7 +250,7 @@ fn detail(s: &mut Scene, v: &View) {
 fn footer(s: &mut Scene, v: &View) {
     let mut parts = Vec::new();
     for &(key, what) in &v.hints {
-        parts.push(Part::Chip { text: key.into(), size: 12.0, colour: neon::CYAN });
+        parts.push(Part::Chip { text: key.into(), size: 12.0, colour: neon::STEEL });
         parts.push(Part::Text { text: what.into(), size: 14.0, weight: Weight::Regular, colour: neon::DIM, spacing: 0.0 });
         parts.push(Part::Gap(10.0));
     }
@@ -282,7 +277,7 @@ pub(super) fn draw(v: &View) -> Scene {
         s.rect(track, 2.0, Paint::Solid(neon::LINE));
         let part = VISIBLE as f32 / v.total as f32;
         let at = v.first as f32 / v.total as f32;
-        s.rect(area(track.x, track.y + track.h * at, track.w, track.h * part), 2.0, Paint::Vertical(neon::PINK, neon::VIOLET));
+        s.rect(area(track.x, track.y + track.h * at, track.w, track.h * part), 2.0, Paint::Vertical(neon::ACTIVE, neon::STEEL_DEEP));
     }
     detail(&mut s, v);
     footer(&mut s, v);
@@ -306,6 +301,6 @@ mod tests {
         let logo = logo.expect("the header draws the logo");
         assert!(logo.x >= 0.0 && logo.y >= 0.0 && logo.y + logo.h <= HEADER);
         assert!(logo.x + logo.w < WORDMARK_X, "the logo does not cover the wordmark");
-        assert!(s.texts().contains("BY BOGDY") && s.texts().contains("subtitle"));
+        assert!(s.texts().contains("DURKZ") && s.texts().contains("subtitle"));
     }
 }

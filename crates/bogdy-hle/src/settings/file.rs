@@ -184,7 +184,7 @@ pub(super) fn default_text() -> String {
             let mut tail = match s.target {
                 // Intel's swap chain is made once, at the start.
                 bogdy_game::settings::Target::FrameGenerator => {
-                    format!("Values: {}. To or from XeSS or Bogdy (experimental) takes effect at the next start.", values(s))
+                    format!("Values: {}. To or from XeSS or Experimental takes effect at the next start.", values(s))
                 }
                 _ => format!("Values: {}. {}", values(s), when(s.when)),
             };

@@ -255,7 +255,7 @@ pub fn ask_generator(which: Option<u32>) {
     let was = ASKED_GENERATOR.swap(n, Relaxed);
     bogdy_core::fgmulti::set_bogdy_chosen(n == 4);
     if (was == 4) != (n == 4) {
-        tracing::info!(bogdy = n == 4, "frame generator: Bogdy (experimental) {}", if n == 4 { "chosen" } else { "not chosen" });
+        tracing::info!(bogdy = n == 4, "frame generator: Experimental {}", if n == 4 { "chosen" } else { "not chosen" });
     }
 }
 
@@ -311,7 +311,7 @@ pub fn status() -> String {
         3 if crate::xefg::failed() => "XeSS frame generation could not start on this PC. ",
         3 if std::env::var_os("BOGDY_FRAME_GENERATOR_START").is_some() => "The launcher's AMD FSR choice applies at each start: choose XeSS there. ",
         3 => "XeSS frame generation starts at the next start (needs libxess_fg.dll and libxell.dll). ",
-        4 if crate::fsrfg::proxy() => "Bogdy (experimental) starts at the next start (AMD's swap chain was made for this run). ",
+        4 if crate::fsrfg::proxy() => "Experimental starts at the next start (AMD's swap chain was made for this run). ",
         _ => "",
     };
     let (generator, most) = match offered() {
@@ -326,7 +326,7 @@ pub fn status() -> String {
     let count = asked.min(if generator == Generator::Fsr { crate::fgmulti::live_most(most) } else { most });
     let active = (running(), generated_each()) == (Some(generator), count);
     let mut said = if active && bogdy_runs() {
-        format!("{instead}Bogdy (experimental) shows {} now, over FSR {}.", crate::fgmulti::shown_label(), fsr_version())
+        format!("{instead}Experimental shows {} now, over FSR {}.", crate::fgmulti::shown_label(), fsr_version())
     } else if active {
         format!("{instead}FSR generates {count} to each frame ({}x), by {}.", count + 1, fsr_version())
     } else {
@@ -3911,7 +3911,7 @@ mod bogdy_generator_tests {
             assert_eq!(bogdy_core::fgmulti::bogdy_chosen(), bogdy, "{which:?}");
         }
         ask_generator(Some(4));
-        assert_eq!(asked_xess_multiplier(), 0, "Bogdy never asks for XeSS's swap chain");
+        assert_eq!(asked_xess_multiplier(), 0, "Experimental never asks for XeSS's swap chain");
         ask_generator(None);
         assert!(!bogdy_core::fgmulti::bogdy_chosen());
     }

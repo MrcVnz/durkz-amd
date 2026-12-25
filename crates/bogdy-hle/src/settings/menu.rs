@@ -831,7 +831,7 @@ fn lock_var(opt: &super::Opt) -> Option<String> {
 /// Intel's swap chain is made once, at the start.
 const XESS_WHY: &str = "Intel XeSS's swap chain is made once, at start";
 /// V3.1 C: the swap chain Bogdy (experimental) presents through is chosen once, at start.
-const WHY_AT_START_FOR_BOGDY: &str = "the swap chain Bogdy presents through is chosen once, at start";
+const WHY_AT_START_FOR_EXPERIMENTAL: &str = "the swap chain the Experimental generator presents through is chosen once, at start";
 
 /// What XeSS frame generation makes of a frame-generation row: with Intel's
 /// swap chain presenting, neither the generator nor the multiplier changes
@@ -843,7 +843,7 @@ fn xess_rule(target: Target, chosen: &str, presents: bool) -> Option<When> {
         Target::FrameGeneration => presents,
         _ => false,
     };
-    start.then_some(When::Start(if chosen == "bogdy" && !presents { WHY_AT_START_FOR_BOGDY } else { XESS_WHY }))
+    start.then_some(When::Start(if chosen == "bogdy" && !presents { WHY_AT_START_FOR_EXPERIMENTAL } else { XESS_WHY }))
 }
 
 /// Why a live upscaler change was held for the next start (V3.0, vodka #3340).
@@ -1023,7 +1023,7 @@ fn words(text: &str) -> String {
     match text {
         "fsr" => "AMD FSR".to_owned(),
         "xess" => "Intel XeSS".to_owned(),
-        "bogdy" => tr("menu.value.bogdy", "Bogdy (experimental)").to_owned(),
+        "bogdy" => tr("menu.value.bogdy", "Experimental").to_owned(),
         "dlss" => "NVIDIA DLSS".to_owned(),
         "series-s" => "Xbox Series S".to_owned(),
         "series-x" => "Xbox Series X".to_owned(),
@@ -1124,15 +1124,15 @@ fn badge(s: &State, o: usize) -> Badge {
         return (tr("menu.badge.info", "INFO"), neon::DIM);
     }
     if opt.env.is_some() {
-        return (tr("menu.badge.locked", "LOCKED"), neon::VIOLET);
+        return (tr("menu.badge.locked", "LOCKED"), neon::STEEL_DEEP);
     }
     if pending(s, o) {
         return (tr("menu.badge.pending", "NEXT START"), neon::AMBER);
     }
     match effective(s, o, opt.wanted) {
         When::Now => (tr("menu.badge.instant", "INSTANT"), neon::MINT),
-        When::Reset => (tr("menu.badge.reload", "RELOADS"), neon::CYAN),
-        When::Start(_) => (tr("menu.badge.restart", "RESTART"), neon::GOLD),
+        When::Reset => (tr("menu.badge.reload", "RELOADS"), neon::STEEL),
+        When::Start(_) => (tr("menu.badge.restart", "RESTART"), neon::ACCENT),
     }
 }
 
@@ -1141,7 +1141,7 @@ fn effect_line(when: When) -> (String, Rgb) {
         When::Now => (tr("menu.effect.now", "Applies at once.").to_owned(), neon::MINT),
         When::Reset => (
             tr("menu.effect.reset", "Applies at once; the renderer makes its resources again.").to_owned(),
-            neon::CYAN,
+            neon::STEEL,
         ),
         When::Start(why) => {
             let line = tr("menu.effect.start", "Saved now; applies the next time the game starts.");
@@ -1241,11 +1241,11 @@ fn frame(s: &State, page: usize, total: usize) -> View {
     if let Some([w, h, out_w, out_h]) = bogdy_gpu::dlss::dispatch_sizes() {
         chain.push((format!("{w}x{h}"), neon::TEXT));
         if let Some(upscaler) = upscaler_chosen(s) {
-            chain.push((words(upscaler), neon::CYAN));
+            chain.push((words(upscaler), neon::STEEL));
         }
-        chain.push((format!("{out_w}x{out_h}"), neon::GOLD));
+        chain.push((format!("{out_w}x{out_h}"), neon::ACCENT));
     } else if run.0 > 0 {
-        chain.push((format!("{}x{}", run.0, run.1), neon::GOLD));
+        chain.push((format!("{}x{}", run.0, run.1), neon::ACCENT));
     }
     let waiting = (0..s.opts.len()).filter(|&o| s.opts[o].def.in_menu(gpu()) && pending(s, o)).count();
     let total_rows = total;
@@ -1307,7 +1307,7 @@ fn controls_view(s: &State) -> View {
             None => words(&value),
         };
         let badge = match when {
-            "next start" => (tr("menu.badge.restart", "RESTART"), neon::GOLD),
+            "next start" => (tr("menu.badge.restart", "RESTART"), neon::ACCENT),
             "rebind" => (tr("menu.badge.rebind", "REBIND"), neon::DIM),
             _ => (tr("menu.badge.instant", "INSTANT"), neon::MINT),
         };
@@ -1374,7 +1374,7 @@ fn settings_view(s: &State) -> View {
     view.about = about(opt.def).to_owned();
     let to = s.menu.edit.map_or(opt.wanted, pick);
     view.effect = match (&opt.env, lock_var(opt)) {
-        (Some((text, _)), Some(var)) => (bogdy_core::i18n::format("menu.fixed_by_launcher", &[&var, text]), neon::VIOLET),
+        (Some((text, _)), Some(var)) => (bogdy_core::i18n::format("menu.fixed_by_launcher", &[&var, text]), neon::STEEL_DEEP),
         _ => effect_line(effective(s, o, to)),
     };
     let status = if let Some(note) = &s.menu.note {
@@ -1920,7 +1920,7 @@ mod tests {
             }
             let scene = panel(s);
             assert_eq!(s.menu.shown.1, VISIBLE.min(if page == CONTROLS_PAGE { control_rows().len() } else { on_page(s, page).len() }));
-            assert!(scene.texts().contains("BY BOGDY"), "{}", scene.texts());
+            assert!(scene.texts().contains("DURKZ"), "{}", scene.texts());
             if let Ok(dir) = std::env::var("BOGDY_UI_SNAPSHOT") {
                 let file = std::path::Path::new(&dir).join(format!("f10-{name}-{language}.png"));
                 std::fs::write(file, overlay::scene::snapshot(&scene, 1.0)).unwrap();

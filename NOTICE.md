@@ -300,3 +300,6 @@ and listed in licenses\THIRD-PARTY.txt. The Visual C++ runtime is not included (
 - `crates/bogdy-ultrawide/CREDITS.txt`: VODKA's ultrawide support (launcher: Graphics > Ultrawide, or BOGDY_ULTRAWIDE=1)
 - `shaders/replace/0aa7934094794dbf.compute.hlsl`: Adapted from iws322112, LarpCity #183 via lucasreis1, bogdy-rdna #51.
 - `shaders/replace-amd/0aa7934094794dbf.compute.hlsl`: the same program, copied for the AMD set (V2.5; used only under Wine).
+
+Durkz-AMD is a modified version of VIctory Bogdy (GPL-3.0). From 2026-12-24 its F9 and F10 panels have their own name,
+logo and colours, and the frame generator called "Bogdy (experimental)" upstream is shown as "Experimental".

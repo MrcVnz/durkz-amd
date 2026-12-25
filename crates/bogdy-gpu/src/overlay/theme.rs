@@ -1,11 +1,7 @@
-//! VIctory Bogdy's overlay theme (BOGDY VI, 2026-12-16 logo): every colour
-//! and every metric the overlay's panels are drawn with, in one place. Deep
-//! black ground, chrome/silver text, neon red (#ff1a2e) for glow, borders and
-//! the active item, sober gold (#d4af37 / #f5d27a) for version and highlighted
-//! states, thin red hairlines, rounded corners.
-//!
-//! Token names are historical (kept so no drawing code changes): `SUNSET` and
-//! `neon::PINK` are now neon red, `neon::CYAN` is chrome, `neon::VIOLET` steel.
+//! Durkz-AMD's overlay theme: every colour and every metric the overlay's
+//! panels are drawn with, in one place. Blue graphite ground, white and steel
+//! text, electric blue for the brand and the active item. Amber and red only
+//! ever mean a warning.
 //!
 //! Colours are display (sRGB) values; metrics are pixels before scaling.
 
@@ -15,38 +11,33 @@ pub type Rgb = [u8; 3];
 // --- Ground -----------------------------------------------------------------
 
 /// The panel's ground, a vertical gradient top to bottom.
-pub const GROUND_TOP: Rgb = [18, 14, 18];
-pub const GROUND_BOTTOM: Rgb = [10, 10, 15];
+pub const GROUND_TOP: Rgb = [16, 21, 30];
+pub const GROUND_BOTTOM: Rgb = [9, 12, 18];
 /// The F10 menu's header band and its sidebar.
-pub const HEADER: Rgb = [16, 12, 16];
-pub const SIDEBAR: Rgb = [12, 11, 15];
+pub const HEADER: Rgb = [14, 19, 27];
+pub const SIDEBAR: Rgb = [11, 15, 22];
 /// The footer band (key hints).
-pub const FOOTER: Rgb = [10, 10, 14];
-/// A selected row / active page, lifted with a warm tint.
-pub const LIFT: Rgb = [36, 14, 18];
+pub const FOOTER: Rgb = [9, 12, 18];
+/// A selected row / active page, lifted with a blue tint.
+pub const LIFT: Rgb = [18, 38, 66];
 /// The 1px line just inside the top border, a soft bevel.
-pub const BEVEL: Rgb = [40, 30, 34];
+pub const BEVEL: Rgb = [34, 44, 60];
 
 // --- Lines ------------------------------------------------------------------
 
 /// The border around a panel and the sidebar's edge.
-pub const HAIRLINE: Rgb = [92, 28, 38];
+pub const HAIRLINE: Rgb = [44, 62, 90];
 /// A rule between sections (faded to the ground at its ends).
-pub const RULE: Rgb = [60, 26, 32];
+pub const RULE: Rgb = [32, 44, 62];
 /// A meter's empty track.
-pub const TRACK: Rgb = [32, 26, 28];
+pub const TRACK: Rgb = [28, 36, 50];
 
 // --- Accent -----------------------------------------------------------------
 
-/// Champagne gold, the accent.
-pub const GOLD: Rgb = [0xD4, 0xAF, 0x37];
-/// The accent lit: values, the active page's name.
-pub const GOLD_LIGHT: Rgb = [0xF5, 0xD2, 0x7A];
-/// The accent in shadow: the start of a gold bar's gradient, the monogram's box.
-pub const GOLD_DEEP: Rgb = [0x8A, 0x6A, 0x18];
-/// Sunset pink, the second accent: the brand's `BY BOGDY` and the active
-/// page's underline only.
-pub const SUNSET: Rgb = [0xFF, 0x1A, 0x2E];
+/// Electric blue, the brand's.
+pub const ACCENT: Rgb = [0x5C, 0xC8, 0xFF];
+/// The second accent, a deeper blue: `BY DURKZ` on the loading card.
+pub const ACCENT_DEEP: Rgb = [0x5A, 0x9C, 0xFF];
 
 // --- Text -------------------------------------------------------------------
 
@@ -99,7 +90,7 @@ pub const CARD_MARGIN: u32 = 28;
 pub const CARD_ROW: u32 = 28;
 pub const CARD_RADIUS: u32 = 12;
 
-/// A selected row's gold bar, and its inset from the row's top and bottom.
+/// A selected row's accent bar, and its inset from the row's top and bottom.
 pub const ACCENT_BAR: u32 = 2;
 pub const ACCENT_INSET: u32 = 4;
 
@@ -138,9 +129,8 @@ mod tests {
                 ("ivory", IVORY),
                 ("text", TEXT),
                 ("dim", DIM),
-                ("gold", GOLD),
-                ("gold light", GOLD_LIGHT),
-                ("sunset", SUNSET),
+                ("accent", ACCENT),
+                ("accent deep", ACCENT_DEEP),
                 ("sage", SAGE),
                 ("amber", AMBER),
                 ("rose", ROSE),
@@ -158,24 +148,28 @@ mod tests {
     }
 }
 
-/// V2.3 "dark luxury neon": the F10 menu's and the F9 panel's own tokens
+/// The F10 menu's and the F9 panel's own tokens
 /// (the grid panels keep the colours above).
 pub mod neon {
     use super::Rgb;
 
-    pub const GROUND: Rgb = [5, 5, 10];
-    pub const GROUND_TOP: Rgb = [16, 10, 14];
-    pub const SIDE: Rgb = [10, 10, 15];
-    pub const CARD: Rgb = [20, 16, 20];
-    pub const CARD_LIFT: Rgb = [38, 12, 18];
-    pub const LINE: Rgb = [72, 24, 34];
+    pub const GROUND: Rgb = [8, 11, 17];
+    pub const GROUND_TOP: Rgb = [15, 20, 29];
+    pub const SIDE: Rgb = [11, 15, 22];
+    pub const CARD: Rgb = [19, 25, 35];
+    pub const CARD_LIFT: Rgb = [20, 44, 78];
+    pub const LINE: Rgb = [40, 53, 73];
     pub const IVORY: Rgb = [236, 238, 242];
     pub const TEXT: Rgb = [200, 202, 208];
     pub const DIM: Rgb = [146, 146, 156];
-    pub const GOLD: Rgb = [212, 175, 55];
-    pub const PINK: Rgb = [255, 26, 46];
-    pub const CYAN: Rgb = [192, 198, 210];
-    pub const VIOLET: Rgb = [160, 168, 184];
+    /// The brand, a chosen value.
+    pub const ACCENT: Rgb = [92, 200, 255];
+    /// The active item: its edge, bar and arrows.
+    pub const ACTIVE: Rgb = [90, 156, 255];
+    /// Quiet figures and key hints.
+    pub const STEEL: Rgb = [178, 196, 220];
+    /// The far end of a steel gradient.
+    pub const STEEL_DEEP: Rgb = [132, 154, 186];
     pub const MINT: Rgb = [110, 231, 168];
     pub const AMBER: Rgb = [255, 179, 71];
     pub const RED: Rgb = [255, 108, 108];
@@ -183,14 +177,14 @@ pub mod neon {
     // Pool colours of the F9 memory bar (moved here from perf.rs so every
     // colour lives in this module).
     pub const POOL_BIND: Rgb = [45, 212, 191];
-    pub const POOL_FRAME_GEN: Rgb = [255, 92, 108];
+    pub const POOL_FRAME_GEN: Rgb = [196, 132, 252];
     pub const POOL_SHARPEN: Rgb = [134, 239, 172];
     pub const POOL_RAY_RECONSTRUCTION: Rgb = [129, 140, 248];
     pub const POOL_UPLOAD: Rgb = [163, 230, 53];
     pub const POOL_READ_BACK: Rgb = [214, 178, 138];
     pub const POOL_DIAGNOSTICS: Rgb = [168, 159, 150];
     pub const POOL_ALIAS: Rgb = [245, 210, 122];
-    pub const POOL_FREE: Rgb = [70, 40, 46];
+    pub const POOL_FREE: Rgb = [44, 54, 70];
 }
 
 #[cfg(test)]
@@ -198,7 +192,7 @@ pub mod neon {
 fn neon_text_keeps_aa_contrast_on_its_grounds() {
     use neon::*;
     for ground in [GROUND, GROUND_TOP, SIDE, CARD, CARD_LIFT] {
-        for (name, text) in [("ivory", IVORY), ("text", TEXT), ("dim", DIM), ("gold", GOLD), ("pink", PINK), ("cyan", CYAN), ("violet", VIOLET), ("mint", MINT), ("amber", AMBER), ("red", RED)] {
+        for (name, text) in [("ivory", IVORY), ("text", TEXT), ("dim", DIM), ("accent", ACCENT), ("active", ACTIVE), ("steel", STEEL), ("steel deep", STEEL_DEEP), ("mint", MINT), ("amber", AMBER), ("red", RED)] {
             let ratio = contrast(text, ground);
             assert!(ratio >= 4.5, "{name} on {ground:?}: {ratio:.2}");
         }

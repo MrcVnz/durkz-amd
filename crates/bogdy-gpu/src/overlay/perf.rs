@@ -611,11 +611,11 @@ mod sampler {
     /// A pool's colour on the neon panel.
     fn colour(pool: Pool) -> Rgb {
         match pool {
-            Pool::Streamed => neon::GOLD,
-            Pool::Textures => neon::PINK,
+            Pool::Streamed => neon::ACCENT,
+            Pool::Textures => neon::ACTIVE,
             Pool::Copies => neon::MINT,
-            Pool::FedHeap => neon::CYAN,
-            Pool::Geometry => neon::VIOLET,
+            Pool::FedHeap => neon::STEEL,
+            Pool::Geometry => neon::STEEL_DEEP,
             Pool::RayTracing => neon::RED,
             Pool::Bind => neon::POOL_BIND,
             Pool::FrameGen => neon::POOL_FRAME_GEN,
@@ -706,7 +706,7 @@ mod sampler {
         rate: Option<(f32, f32)>,
         /// The presented rate while frame generation runs.
         shown: Option<f64>,
-        /// V3.1 C: the multiplier in use and by what (`4x Bogdy`), Bogdy only.
+        /// V3.1 C: the multiplier in use and by what (`4x Experimental`), that generator only.
         generating: Option<String>,
         /// Render width and height, then output width and height.
         sizes: Option<[u32; 4]>,
@@ -734,8 +734,8 @@ mod sampler {
 
     fn card(scene: &mut Scene, y: f32, h: f32) {
         let a = area(10.0, y, WIDTH - 20.0, h);
-        scene.rect(a, 10.0, Paint::Solid(neon::CARD));
-        scene.border(a, 10.0, neon::LINE, 1.0);
+        scene.rect(a, 4.0, Paint::Solid(neon::CARD));
+        scene.border(a, 4.0, neon::LINE, 1.0);
     }
 
     fn meter(scene: &mut Scene, y: f32, label: &str, value: String, share: f32, from: Rgb, to: Rgb) {
@@ -754,10 +754,9 @@ mod sampler {
         // The wordmark.
         s.logo(area(PAD - 4.0, 6.0, 34.0, 34.0));
         s.flow(PAD + 36.0, 24.0, Align::Left, 8.0, vec![
-            Part::Text { text: "VICTORY".into(), size: 19.0, weight: Weight::Display, colour: neon::IVORY, spacing: 2.0 },
-            Part::Text { text: "AMD".into(), size: 19.0, weight: Weight::Display, colour: neon::GOLD, spacing: 2.0 },
+            Part::Text { text: "DURKZ".into(), size: 19.0, weight: Weight::Display, colour: neon::IVORY, spacing: 2.0 },
+            Part::Text { text: "AMD".into(), size: 19.0, weight: Weight::Display, colour: neon::ACCENT, spacing: 2.0 },
         ]);
-        s.flow(WIDTH - PAD, 24.0, Align::Right, 0.0, vec![Part::Chip { text: "BY BOGDY".into(), size: 13.0, colour: neon::PINK }]);
         let mut y = 44.0;
         // The frame rate, large.
         card(&mut s, y, 92.0);
@@ -765,16 +764,17 @@ mod sampler {
             Some((rate, ms)) => {
                 s.flow(PAD + 4.0, y + 38.0, Align::Left, 8.0, vec![
                     Part::Text { text: format!("{rate:.0}"), size: 60.0, weight: Weight::Display, colour: neon::IVORY, spacing: 0.0 },
-                    Part::Text { text: "FPS".into(), size: 18.0, weight: Weight::Bold, colour: neon::GOLD, spacing: 2.0 },
+                    Part::Text { text: "FPS".into(), size: 18.0, weight: Weight::Bold, colour: neon::ACCENT, spacing: 2.0 },
                 ]);
-                s.text(WIDTH - PAD - 4.0, y + 24.0, format!("{ms:.1} ms"), 22.0, Weight::Semibold, neon::CYAN, Align::Right);
+                s.text(WIDTH - PAD - 4.0, y + 24.0, format!("{ms:.1} ms"), 22.0, Weight::Semibold, neon::STEEL, Align::Right);
             }
             None => s.text(PAD + 4.0, y + 38.0, "-  FPS", 40.0, Weight::Display, neon::DIM, Align::Left),
         }
         if let Some(shown) = r.shown {
             s.flow(WIDTH - PAD - 4.0, y + 55.0, Align::Right, 0.0, vec![Part::Chip {
                 text: match &r.generating {
-                    Some(how) => format!("{} {how} {shown:.0} FPS", tr("perf.generated", "with frame gen")),
+                    // (Why it is 2x now, in brackets, is for the F10 menu: there is no room beside the rate.)
+                    Some(how) => format!("{} {shown:.0} FPS", how.split(" (").next().unwrap_or(how)),
                     None => format!("{} {shown:.0} FPS", tr("perf.generated", "with frame gen")),
                 },
                 size: 13.0,
@@ -790,19 +790,19 @@ mod sampler {
             for (i, &(label, ms, c)) in labels.iter().enumerate() {
                 let x = 10.0 + i as f32 * (w + 6.0);
                 let a = area(x, y, w, 56.0);
-                s.rect(a, 10.0, Paint::Solid(neon::CARD));
+                s.rect(a, 4.0, Paint::Solid(neon::CARD));
                 s.rect(area(x + 10.0, y, w - 20.0, 2.0), 1.0, Paint::Solid(c));
                 s.text(x + w / 2.0, y + 17.0, label, 13.0, Weight::Semibold, neon::DIM, Align::Center);
                 let value = ms.map_or_else(|| "-".to_owned(), |ms| format!("{:.0} fps  {ms:.0} ms", 1000.0 / ms.max(0.001)));
                 s.text(x + w / 2.0, y + 39.0, value, if labels.len() > 1 { 15.0 } else { 18.0 }, Weight::Bold, neon::IVORY, Align::Center);
             }
         };
-        let one = (tr("perf.low1", "1% low"), r.lows.map(|l| l[0]), neon::GOLD);
+        let one = (tr("perf.low1", "1% low"), r.lows.map(|l| l[0]), neon::ACCENT);
         if !r.full {
             low_rows(&mut s, y, &[one]);
             return framed(s, y + 56.0);
         }
-        // The frames' times, a bar each; a hitch in pink.
+        // The frames' times, a bar each; a hitch in amber.
         card(&mut s, y, 80.0);
         let step = INNER / GRAPH as f32;
         let base = y + 72.0;
@@ -813,14 +813,14 @@ mod sampler {
         let start = WIDTH - PAD - step * r.bars.len() as f32;
         for (i, &(tall, hitch)) in r.bars.iter().enumerate() {
             let h = (tall * 62.0).max(1.0);
-            let paint = if hitch { Paint::Solid(neon::PINK) } else { Paint::Vertical(neon::CYAN, neon::VIOLET) };
+            let paint = if hitch { Paint::Solid(neon::AMBER) } else { Paint::Vertical(neon::STEEL, neon::STEEL_DEEP) };
             s.rect(area(start + i as f32 * step, base - h, (step * 0.7).max(1.0), h), 0.0, paint);
         }
         y += 86.0;
         low_rows(&mut s, y, &[
             one,
-            (tr("perf.low01", "0.1% low"), r.lows.map(|l| l[1]), neon::PINK),
-            (tr("perf.longest", "longest"), r.lows.map(|l| l[2]), neon::VIOLET),
+            (tr("perf.low01", "0.1% low"), r.lows.map(|l| l[1]), neon::ACTIVE),
+            (tr("perf.longest", "longest"), r.lows.map(|l| l[2]), neon::STEEL_DEEP),
         ]);
         y += 62.0;
         // Processors.
@@ -838,7 +838,7 @@ mod sampler {
             card(&mut s, y, 10.0 + 32.0 * meters.len() as f32);
             let mut at = y + 17.0;
             for (label, value, share, hot) in meters {
-                let (from, to) = if hot { (neon::AMBER, neon::RED) } else { (neon::VIOLET, neon::CYAN) };
+                let (from, to) = if hot { (neon::AMBER, neon::RED) } else { (neon::STEEL_DEEP, neon::STEEL) };
                 meter(&mut s, at, label, value, share, from, to);
                 at += 32.0;
             }
@@ -850,7 +850,7 @@ mod sampler {
             let h = 76.0 + 19.0 * lines;
             card(&mut s, y, h);
             let (text, over) = vram_text(v.used, v.target, v.budget);
-            s.text(PAD + 4.0, y + 17.0, "VRAM", 15.0, Weight::Bold, neon::GOLD, Align::Left);
+            s.text(PAD + 4.0, y + 17.0, "VRAM", 15.0, Weight::Bold, neon::ACCENT, Align::Left);
             s.text(WIDTH - PAD - 4.0, y + 17.0, text, 15.0, Weight::Semibold, if over { neon::RED } else { neon::IVORY }, Align::Right);
             let scale = v.budget.max(v.used).max(1) as f32;
             let bar = area(PAD + 4.0, y + 31.0, INNER - 8.0, 9.0);
@@ -898,15 +898,13 @@ mod sampler {
         framed(s, y)
     }
 
-    /// The scene `body` ending at `bottom`, with its ground and neon edge.
+    /// The scene `body` ending at `bottom`, with its ground and accent edge.
     fn framed(body: Scene, bottom: f32) -> Scene {
         let mut s = Scene::new(WIDTH, (bottom + 10.0).ceil());
         let all = area(0.0, 0.0, s.width, s.height);
         s.rect(all, 0.0, Paint::Vertical(neon::GROUND_TOP, neon::GROUND));
         s.border(all, 0.0, neon::LINE, 1.0);
-        s.glow(area(0.0, -6.0, s.width, 8.0), 4.0, 16.0, neon::PINK, 0.35);
-        s.rect(area(0.0, 0.0, s.width / 2.0, 3.0), 0.0, Paint::Horizontal(neon::GOLD, neon::PINK));
-        s.rect(area(s.width / 2.0, 0.0, s.width / 2.0, 3.0), 0.0, Paint::Horizontal(neon::PINK, neon::CYAN));
+        s.rect(area(0.0, 0.0, 3.0, s.height), 0.0, Paint::Vertical(neon::ACCENT, neon::ACTIVE));
         s.items.extend(body.items);
         s
     }
@@ -1007,8 +1005,8 @@ mod sampler {
         #[test]
         fn pool_parts_keep_the_large_ones_and_add_up_the_rest() {
             let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
-            let mut parts: Vec<_> = names.iter().map(|&n| (n, 1u64 << 30, neon::GOLD)).collect();
-            parts.push(("tiny", 1 << 20, neon::GOLD));
+            let mut parts: Vec<_> = names.iter().map(|&n| (n, 1u64 << 30, neon::ACCENT)).collect();
+            parts.push(("tiny", 1 << 20, neon::ACCENT));
             let used = (10u64 << 30) + (1 << 20);
             let out = pool_parts(parts, used);
             assert_eq!(out.len(), MOST_POOLS);
@@ -1030,7 +1028,7 @@ mod sampler {
             s.minute = VecDeque::from([20.0, 30.0]);
             s.times.clone_from(&s.minute);
             assert_eq!(s.readout().rate.unwrap().0.round(), 40.0);
-            assert!(s.panel().texts().contains("BY BOGDY"));
+            assert!(s.panel().texts().contains("DURKZ"));
         }
 
         /// The panel with made-up figures, written to `BOGDY_UI_SNAPSHOT`.
@@ -1038,9 +1036,9 @@ mod sampler {
         fn snapshot_of_the_performance_panel() {
             let readout = |full| Readout {
                 full,
-                rate: Some((58.4, 17.1)),
-                shown: Some(116.0),
-                generating: None,
+                rate: Some((158.4, 17.1)),
+                shown: Some(236.0),
+                generating: Some(if full { "4x Experimental" } else { "2x FSR (Experimental, base under 30 fps)" }.into()),
                 sizes: Some([1707, 960, 2560, 1440]),
                 bars: (0..GRAPH).map(|i| if i % 37 == 36 { (0.92, true) } else { (0.42 + (i * 13 % 17) as f32 * 0.008, false) }).collect(),
                 top_ms: 40.0,
