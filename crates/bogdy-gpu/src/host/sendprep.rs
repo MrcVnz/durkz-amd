@@ -582,7 +582,7 @@ pub(crate) fn live() -> bool {
     mode() == LIVE
 }
 
-/// Durkz-AMD `BOGDY_SUBMIT_AHEAD_SPLIT` (on with send as prepared live;
+/// Morelarpvnz-AMD `BOGDY_SUBMIT_AHEAD_SPLIT` (on with send as prepared live;
 /// `0` off): whether [`execute_detached`] splits submit ahead's calls. One
 /// run gained 2 to 3 ms a frame by it, its must-be-zero counts at zero.
 fn ahead_split() -> bool {
@@ -614,7 +614,7 @@ pub(crate) fn detach_ahead(lists: &[This]) -> AheadBatch {
     AheadBatch { taken, order, shape }
 }
 
-/// Durkz-AMD: [`execute`] for a call `bogdy-submit-ahead` sends
+/// Morelarpvnz-AMD: [`execute`] for a call `bogdy-submit-ahead` sends
 /// (`crate::queue::Ahead::run`), its lists already detached on the title's
 /// thread, with boundaries from [`detach_ahead`]. With submit ahead on, every
 /// title submission took this path and none was split: the card began a

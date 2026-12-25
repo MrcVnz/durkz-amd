@@ -5,7 +5,7 @@
     "es-ES"
   ],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Corrígelo una vez desde una PowerShell de administrador: durkz-amd.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Corrígelo una vez desde una PowerShell de administrador: morelarpvnz-amd.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] El shader heap de NVIDIA está en los 512 MiB por defecto (puede provocar cierres Device Lost 0x887A0005).",
     "advisor.ram_below_rated": "[advisor] La RAM del equipo va a {0} MT/s (nominal {1} MT/s — XMP/EXPO parece desactivado en la BIOS).",
     "card.compiling": "Compilando pipelines",
@@ -106,7 +106,7 @@
     "menu.status.no_hooks": "Sin hooks para esta compilación: los ajustes del título no se tocan.",
     "menu.status.this_run": "En esta ejecución: {0}.",
     "menu.this_run": "En esta partida:",
-    "menu.title": "Durkz-AMD · Ajustes",
+    "menu.title": "Morelarpvnz-AMD · Ajustes",
     "menu.value.balanced": "Equilibrado",
     "menu.value.bogdy": "Experimental",
     "menu.value.default": "por defecto",
@@ -212,7 +212,7 @@
     "setting.directional_screen_space_shadow_quality.label": "Sombras screen-space del sol",
     "setting.directional_shadow_quality.about": "Calidad de las sombras del sol.",
     "setting.directional_shadow_quality.label": "Calidad de las sombras del sol",
-    "setting.discord_presence.about": "Muestra en tu perfil de Discord que juegas con Durkz-AMD. Solo local: habla con la app de Discord de este PC por su pipe (necesita PowerShell 7), sin ninguna otra red.",
+    "setting.discord_presence.about": "Muestra en tu perfil de Discord que juegas con Morelarpvnz-AMD. Solo local: habla con la app de Discord de este PC por su pipe (necesita PowerShell 7), sin ninguna otra red.",
     "setting.discord_presence.label": "Discord Rich Presence",
     "setting.display_mode.about": "Sin bordes: llena el monitor (por defecto). Ventana: ventana normal con marco. Alt+Enter cambia en partida.",
     "setting.display_mode.label": "Modo de ventana",

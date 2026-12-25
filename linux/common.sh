@@ -4,9 +4,9 @@
 # The Proton choice, the Wine path rules, the pressure-vessel paths and the compiler download follow upstream
 # vodka's linux/ scripts (XiRIseven, LarpCity, HadesX23; GPL-3.0): see NOTICE.md.
 
-die() { printf 'Durkz-AMD: %s\n' "$*" >&2; exit 1; }
+die() { printf 'Morelarpvnz-AMD: %s\n' "$*" >&2; exit 1; }
 
-# Port of scripts/START_CHECKS_AMD.ps1 (V2.7): durkz-amd.exe is built for x86-64-v3 and on a processor without it
+# Port of scripts/START_CHECKS_AMD.ps1 (V2.7): morelarpvnz-amd.exe is built for x86-64-v3 and on a processor without it
 # closes at once with nothing in any log. The x86-64-v3 flags /proc/cpuinfo lacks (LZCNT is listed as abm); nothing
 # when it cannot be read.
 cpu_missing_flags() {
@@ -31,7 +31,7 @@ cpu_block_text() {
     missing=$(cpu_missing_flags)
     [[ -n $missing ]] || return 0
     if [[ -r $1 ]] && ! grep -qaF 'BOGDY-CPU:x86-64-v3;' -- "$1"; then return 0; fi
-    printf '%s' "This processor lacks instructions durkz-amd.exe needs (missing: $missing). The program is built for" \
+    printf '%s' "This processor lacks instructions morelarpvnz-amd.exe needs (missing: $missing). The program is built for" \
         " x86-64-v3 (AVX2, BMI1/2, FMA) and would close at the very start without any log. A processor with AVX2 is" \
         " needed: AMD Ryzen, or Intel Core 4th generation (Haswell) or newer; many Pentium and Celeron chips lack them." \
         " If you know your processor has them (this check is wrong), set VICTORY_SKIP_CPU_CHECK=1 and start again."
@@ -58,11 +58,11 @@ bogdy_run_report() {
         20) meaning="This PC's graphics card lacks what the game needs (Direct3D 12 with feature level 12_0, Shader Model 6.6 and enhanced barriers; for AMD, a Radeon RX 6000 or newer). Install your card's newest driver; if it stays the same, this card is not supported." ;;
         21) meaning='The Direct3D 12 files beside the program (the D3D12 folder, D3D12Core.dll) are missing or not the ones of this version. Extract the whole ZIP again, with its folders.' ;;
         22) meaning="No graphics card could make a Direct3D 12 device (only a software adapter, or a driver that does not work). Install or update your graphics card's driver (Mesa) and Vulkan support." ;;
-        23) meaning="The game's executable (game_scarlett_master.exe) is not a build supported by Durkz-AMD." ;;
+        23) meaning="The game's executable (game_scarlett_master.exe) is not a build supported by Morelarpvnz-AMD." ;;
         24) meaning="The game's picture could not follow the window's new size or format (the swap chain failed again and again for 10 seconds or more), so the game closed instead of staying on a frozen picture. It usually follows a change of resolution, monitor or HDR mode: start the game again; if it happens again, update your graphics card's driver." ;;
         # V2.8: no AMD card (the engine's EXIT_NOT_AMD). PLAY_AMD.ps1 says it in the language of Windows; Linux has no such
         # choice here, so both lines, the Spanish one first, word for word as the engine's own text (vendor::AMD_ONLY_TEXT).
-        25) meaning="DURKZ-AMD ES SOLO PARA AMD RADEON."$'\n'"DURKZ-AMD SUPPORTS AMD RADEON ONLY." ;;
+        25) meaning="MORELARPVNZ-AMD ES SOLO PARA AMD RADEON."$'\n'"MORELARPVNZ-AMD SUPPORTS AMD RADEON ONLY." ;;
     esac
     if [[ -n $meaning ]]; then printf '%s\n' "$meaning" >&2; fi
     if [[ -n $errors && -r $errors ]]; then
@@ -99,17 +99,17 @@ layout() {
     local base
     [[ ${HOME:-} == /* ]] || die 'HOME is not set.'
     root=$(linux_path "$(dirname -- "${BASH_SOURCE[0]}")/..")
-    exe=$(linux_path "${VICTORY_EXE:-$root/durkz-amd.exe}")
+    exe=$(linux_path "${VICTORY_EXE:-$root/morelarpvnz-amd.exe}")
     bin=$(dirname -- "$exe")
     # Private data root for this fork, separate from the VIctory Bogdy runner.
     local share=${XDG_DATA_HOME:-$HOME/.local/share}
     [[ $share == /* ]] || share=$HOME/.local/share
-    base=$(linux_path "${VICTORY_LINUX_DATA:-$share/DurkzAMD}")
+    base=$(linux_path "${VICTORY_LINUX_DATA:-$share/MorelarpvnzAMD}")
     data=$base/data
     logs=$(linux_path "${VICTORY_LINUX_LOGS:-$base/logs}")
     prefix=$(linux_path "${VICTORY_LINUX_PREFIX:-$base/proton}")
-    cache=$(linux_path "${VICTORY_LINUX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/durkz-amd}")/bogdy-cache
-    folder_file=${XDG_CONFIG_HOME:-$HOME/.config}/durkz-amd/game-folder.txt
+    cache=$(linux_path "${VICTORY_LINUX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/morelarpvnz-amd}")/bogdy-cache
+    folder_file=${XDG_CONFIG_HOME:-$HOME/.config}/morelarpvnz-amd/game-folder.txt
 }
 
 prefix_system32() {
@@ -158,7 +158,7 @@ find_proton() {
     elif [[ -n $experimental ]]; then linux_path "$experimental"
     elif [[ -n $official ]]; then linux_path "$official"
     elif [[ -n $best ]]; then
-        printf 'Durkz-AMD: using %s; GE-Proton 11-16 or newer is advised.\n' "${best##*/}" >&2
+        printf 'Morelarpvnz-AMD: using %s; GE-Proton 11-16 or newer is advised.\n' "${best##*/}" >&2
         linux_path "$best"
     else
         die 'Install GE-Proton or a Proton from Steam (or set PROTONPATH).'
@@ -217,7 +217,7 @@ warn_mixed_gpus() {
         ids+="  ${name:-vendor $id}"$'\n'
     done < <(hw_gpus)
     ((mixed)) || return 0
-    printf 'Durkz-AMD: GPUs of different makers were found:\n%s' "$ids" >&2
+    printf 'Morelarpvnz-AMD: GPUs of different makers were found:\n%s' "$ids" >&2
     printf '  The environment follows the list above, but the program may start on another one.\n' >&2
     printf '  Check "selected hardware adapter" in the -runtime.log; set VKD3D_FILTER_DEVICE_NAME (and\n' >&2
     printf '  DXVK_FILTER_DEVICE_NAME) to part of the card'\''s name to choose it.\n' >&2
@@ -253,7 +253,7 @@ warn_other_vram() {
     while read -r pid kib; do
         [[ -n $pid && -r /proc/$pid/comm ]] || continue
         name=$(< "/proc/$pid/comm") || continue
-        case $name in Xorg|Xwayland|gnome-shell|kwin_wayland|kwin_x11|sway|Hyprland|weston|gamescope*|durkz-amd*|victory-amd*|game_scarlett*) continue ;; esac
+        case $name in Xorg|Xwayland|gnome-shell|kwin_wayland|kwin_x11|sway|Hyprland|weston|gamescope*|morelarpvnz-amd*|victory-amd*|game_scarlett*) continue ;; esac
         by_name[$name]=$(( ${by_name[$name]:-0} + kib ))
         total=$((total + kib))
     done <<< "$rows"

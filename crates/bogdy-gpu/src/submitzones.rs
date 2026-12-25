@@ -70,7 +70,7 @@ pub(crate) enum Place {
     Wait,
     /// The frame event wait (`frame::wait`, sleeping to the tick).
     FrameWait,
-    // Durkz-AMD: parts inside the stages above, entered as places, so the
+    // Morelarpvnz-AMD: parts inside the stages above, entered as places, so the
     // stage's time leaves them out (the submit ahead parts line).
     /// `mips::submission`, the kept textures' look, once a submission.
     MipsKeep,
@@ -272,7 +272,7 @@ pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Durkz-AMD: the places' and stages' own time while profiling diagnostic builds (the zones
+/// Morelarpvnz-AMD: the places' and stages' own time while profiling diagnostic builds (the zones
 /// above are the profiler's only), for the submit ahead line
 /// (`crate::submitahead::line`): which part of a submission the frame's
 /// processor time goes to. A place or stage counts until the next stage or

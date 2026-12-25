@@ -3,10 +3,10 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-/// Durkz-AMD: `bogdy-submit-ahead`'s thread id (0: not started).
+/// Morelarpvnz-AMD: `bogdy-submit-ahead`'s thread id (0: not started).
 static SUBMIT_THREAD: AtomicU32 = AtomicU32::new(0);
 
-/// Durkz-AMD, `BOGDY_CORE_THREADS_SUBMIT=1` (off by default, only with
+/// Morelarpvnz-AMD, `BOGDY_CORE_THREADS_SUBMIT=1` (off by default, only with
 /// `BOGDY_CORE_THREADS=main`): `bogdy-submit-ahead` gets a second core of its
 /// own, kept free of the layer's other threads as the main thread's is.
 /// Off because the thread uses 9 to 13 ms of a 36 to 43 ms frame in the heavy
@@ -299,7 +299,7 @@ pub fn core_threads_main_started() {
             "BOGDY_CORE_THREADS=busiest: the core moves to the busiest title thread after each window"
         );
     }
-    // Durkz-AMD: the submit thread's core, taken out of the others.
+    // Morelarpvnz-AMD: the submit thread's core, taken out of the others.
     let submit: Vec<u32> = if submit_core_wanted() {
         second_core(&sets, core).and_then(|c| split_core(&sets, c)).map(|(ids, _)| ids).unwrap_or_default()
     } else {
@@ -440,7 +440,7 @@ fn watch(main: u32, own: Vec<u32>, others: Vec<u32>, submit: Vec<u32>) {
                 main_reset += 1;
             }
         }
-        // Durkz-AMD: bogdy-submit-ahead on its core (again if moved).
+        // Morelarpvnz-AMD: bogdy-submit-ahead on its core (again if moved).
         let submit_id = SUBMIT_THREAD.load(Relaxed);
         if !submit.is_empty() && submit_id != 0 && (reserved || others.iter().any(|id| !submit.contains(id))) {
             let handle = local_thread(access, submit_id);
@@ -738,7 +738,7 @@ mod tests {
             })
             .collect()
     }
-    /// Durkz-AMD: the submit thread's core is another core under the main
+    /// Morelarpvnz-AMD: the submit thread's core is another core under the main
     /// one's L3, none without SMT or with fewer than six cores.
     #[test]
     fn should_give_the_submit_thread_another_core_under_the_same_cache() {

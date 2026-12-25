@@ -94,13 +94,13 @@ function Read-PresenceJson($Frame) {
 function New-PresenceActivity([bool]$Artwork, [bool]$Button = $true) {
     $activity = [ordered]@{
         type=0
-        details='Durkz-AMD, unofficial runner'
-        state='Durkz-AMD V3.0'
+        details='Morelarpvnz-AMD, unofficial runner'
+        state='Morelarpvnz-AMD V3.0'
         timestamps=@{start=$script:started}
         instance=$false
     }
     if ($Artwork -and $script:ImageKey) {
-        $activity.assets=@{large_image=$script:ImageKey;large_text='Durkz-AMD'}
+        $activity.assets=@{large_image=$script:ImageKey;large_text='Morelarpvnz-AMD'}
     }
     # Shown to others who look at the profile, not to the player.
     if ($Button) {
@@ -163,7 +163,7 @@ try {
     $null=$script:runtime.Handle # Pin this process identity; do not attach to a reused PID.
 } catch { exit 0 }
 if (!$StatusFile) {
-    $StatusFile=Join-Path $env:LOCALAPPDATA "DurkzAMD/presence/status-$RuntimePid.json"
+    $StatusFile=Join-Path $env:LOCALAPPDATA "MorelarpvnzAMD/presence/status-$RuntimePid.json"
 }
 $script:StatusFile=$StatusFile
 $script:clock=[Diagnostics.Stopwatch]::StartNew()

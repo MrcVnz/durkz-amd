@@ -69,7 +69,7 @@ float3 shoulder(float3 lin, float mul) {
     float3 t = over / (mul - SHOULDER_KNEE);
     return min(lin, SHOULDER_KNEE) + over / (1.0 + (s - 1.0) * t);
 }
-// Durkz-AMD: a picture larger than the window (1440p on a 1080p screen) through a Catmull-Rom kernel, a little
+// Morelarpvnz-AMD: a picture larger than the window (1440p on a 1080p screen) through a Catmull-Rom kernel, a little
 // narrower than the pixels it is drawn into: at 4/3 the nearest to the truth of those tried, a third less error than one
 // bilinear read, which leaves out part of the picture, and less crawling of fine lines.
 float weight(float x) {

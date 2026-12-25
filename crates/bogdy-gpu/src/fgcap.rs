@@ -1,4 +1,4 @@
-//! Durkz-AMD: the title's base frame rate held under the display's range
+//! Morelarpvnz-AMD: the title's base frame rate held under the display's range
 //! while FSR frame generation runs.
 //!
 //! With frame generation at 2x the title's own cap (120, or 240 "unlimited")

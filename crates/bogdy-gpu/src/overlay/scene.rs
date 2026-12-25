@@ -71,7 +71,7 @@ pub enum Item {
     Paragraph { x: f32, y: f32, width: f32, pitch: f32, lines: usize, text: String, size: f32, colour: Rgb },
     /// Parts in a row, centred on `y`; `align` says what `x` is.
     Flow { x: f32, y: f32, align: Align, gap: f32, parts: Vec<Part> },
-    /// The Durkz logo, scaled into `area` (a small embedded sprite; nothing
+    /// The Morelarpvnz logo, scaled into `area` (a small embedded sprite; nothing
     /// is drawn if it cannot be loaded).
     Logo { area: Area, alpha: f32 },
 }
@@ -119,7 +119,7 @@ impl Scene {
         self.items.push(Item::Flow { x, y, align, gap, parts });
     }
 
-    /// The Durkz logo in `area`.
+    /// The Morelarpvnz logo in `area`.
     pub fn logo(&mut self, area: Area) {
         self.items.push(Item::Logo { area, alpha: 1.0 });
     }
@@ -145,7 +145,7 @@ impl Scene {
 const LOGO_SIDE: usize = 128;
 /// The logo as straight RGBA, `LOGO_SIDE` squared (the official artwork's black
 /// ground turned into alpha by luminance).
-static LOGO_RGBA: &[u8] = include_bytes!("../../assets/durkz-logo-128.rgba");
+static LOGO_RGBA: &[u8] = include_bytes!("../../assets/morelarpvnz-logo-128.rgba");
 
 /// The logo's pixels, or `None` (logged once) if the embedded data is not the
 /// size it should be: the menus then simply show no logo.

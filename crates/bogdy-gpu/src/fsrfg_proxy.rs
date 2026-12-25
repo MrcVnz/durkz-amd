@@ -137,7 +137,7 @@ fn generation_fixed_off(value: Option<&str>) -> bool {
 
 /// What `BOGDY_FSR_FG_PROXY_HUDLESS` says: `1`/`on` yes, `0`/`off` no; unset
 /// (or anything else) follows the colour without the interface itself
-/// (`hudless`: `BOGDY_FSR_HUDLESS`, the F10 row "FSR HUDless"). Durkz-AMD:
+/// (`hudless`: `BOGDY_FSR_HUDLESS`, the F10 row "FSR HUDless"). Morelarpvnz-AMD:
 /// before, unset meant off, so the F10 row alone captured the copy every
 /// frame and AMD's swap chain never got it (HUD doubled in generated
 /// pictures); the start script set both, a launcher's direct start neither.

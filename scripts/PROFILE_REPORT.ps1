@@ -1,10 +1,10 @@
-# Durkz-AMD: reads the counts file of a BOGDY_PROFILE=1 run (<log>.profile.tsv) and names what the log's
+# Morelarpvnz-AMD: reads the counts file of a BOGDY_PROFILE=1 run (<log>.profile.tsv) and names what the log's
 # RVAs are. Our own image (the Rust code) is resolved with the build's PDB (BUILD_AMD.ps1 keeps it beside
-# durkz-amd.exe as DurkzAMD.pdb) into function names; the title's image has no symbols, so its samples are
+# morelarpvnz-amd.exe as MorelarpvnzAMD.pdb) into function names; the title's image has no symbols, so its samples are
 # grouped by 4 KiB page (and 16-byte bucket) to find the hot code; DLL places are named by their export.
-#   .\PROFILE_REPORT.ps1 -Tsv last-run.profile.tsv -Pdb ...\DurkzAMD.pdb [-Exe ...\durkz-amd.exe] [-Top 40]
+#   .\PROFILE_REPORT.ps1 -Tsv last-run.profile.tsv -Pdb ...\MorelarpvnzAMD.pdb [-Exe ...\morelarpvnz-amd.exe] [-Top 40]
 #                        [-Class 'title:main*'] [-Save]
-# -Exe: the run's durkz-amd.exe (default: the one beside the PDB); dbghelp finds the PDB from the exe's GUID.
+# -Exe: the run's morelarpvnz-amd.exe (default: the one beside the PDB); dbghelp finds the PDB from the exe's GUID.
 # -Class: only the thread classes matching this wildcard (default all). -Save: also writes <tsv>.report.txt.
 # Needs only dbghelp.dll (in Windows); no admin, no downloads.
 param(
@@ -110,8 +110,8 @@ $exeStamp = $null
 if ($Pdb) {
     if (!(Test-Path -LiteralPath $Pdb)) { throw "No such PDB: $Pdb" }
     $pdbDir = Split-Path -Parent (Resolve-Path -LiteralPath $Pdb).Path
-    if (!$Exe) { $Exe = @('durkz-amd.exe', 'bogdy.exe') | ForEach-Object { Join-Path $pdbDir $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 }
-    if (!$Exe) { Write-Warning 'No durkz-amd.exe beside the PDB and no -Exe: our functions stay as RVAs' }
+    if (!$Exe) { $Exe = @('morelarpvnz-amd.exe', 'bogdy.exe') | ForEach-Object { Join-Path $pdbDir $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 }
+    if (!$Exe) { Write-Warning 'No morelarpvnz-amd.exe beside the PDB and no -Exe: our functions stay as RVAs' }
     else {
         # The PDB belongs to the exe by GUID; the run's exe is told apart by its link time and size (the file's note).
         $b = [IO.File]::ReadAllBytes($Exe); $nt = [BitConverter]::ToInt32($b, 0x3C)
@@ -119,7 +119,7 @@ if ($Pdb) {
         $err = [ProfileSyms]::Load((Resolve-Path -LiteralPath $Exe).Path, $pdbDir)
         if ($err) { Write-Warning "$err; our functions stay as RVAs" } else { $haveSyms = $true }
     }
-} else { Write-Warning 'No -Pdb: our functions stay as RVAs (BUILD_AMD.ps1 keeps DurkzAMD.pdb beside durkz-amd.exe).' }
+} else { Write-Warning 'No -Pdb: our functions stay as RVAs (BUILD_AMD.ps1 keeps MorelarpvnzAMD.pdb beside morelarpvnz-amd.exe).' }
 $nameCache = @{}
 function Get-OurName([uint32]$rva) {
     if ($nameCache.ContainsKey($rva)) { return $nameCache[$rva] }

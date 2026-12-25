@@ -28,7 +28,7 @@ pub(super) const TRACK_END: f32 = 990.0;
 pub(super) const RESET_START: f32 = 1010.0;
 pub(super) const RESET_END: f32 = 1076.0;
 const CLOSE: Area = area(1190.0, 26.0, 34.0, 34.0);
-/// Where the wordmark starts: right of the Durkz logo in the header.
+/// Where the wordmark starts: right of the Morelarpvnz logo in the header.
 const WORDMARK_X: f32 = 90.0;
 
 /// A badge's words and colour: how the row's change is applied.
@@ -132,7 +132,7 @@ pub(super) fn hit(point: [f32; 2], categories: usize, rows: usize) -> Option<Hit
 fn wordmark(s: &mut Scene, subtitle: &str) {
     s.logo(area(14.0, 12.0, 64.0, 64.0));
     s.flow(WORDMARK_X, 34.0, Align::Left, 10.0, vec![
-        Part::Text { text: "DURKZ".into(), size: 30.0, weight: Weight::Display, colour: neon::IVORY, spacing: 3.0 },
+        Part::Text { text: "MORELARPVNZ".into(), size: 30.0, weight: Weight::Display, colour: neon::IVORY, spacing: 3.0 },
         Part::Text { text: "AMD".into(), size: 30.0, weight: Weight::Display, colour: neon::ACCENT, spacing: 3.0 },
     ]);
     s.text(WORDMARK_X + 2.0, 64.0, subtitle, 14.0, Weight::Semibold, neon::DIM, Align::Left);
@@ -301,6 +301,6 @@ mod tests {
         let logo = logo.expect("the header draws the logo");
         assert!(logo.x >= 0.0 && logo.y >= 0.0 && logo.y + logo.h <= HEADER);
         assert!(logo.x + logo.w < WORDMARK_X, "the logo does not cover the wordmark");
-        assert!(s.texts().contains("DURKZ") && s.texts().contains("subtitle"));
+        assert!(s.texts().contains("MORELARPVNZ") && s.texts().contains("subtitle"));
     }
 }

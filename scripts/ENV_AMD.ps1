@@ -359,15 +359,15 @@ function Set-BogdyOutputSize {
     }
     $size = if ($picked) { $saved } elseif ($mode) { $mode.Resolution } else { $saved }
     if (-not $size) { return }
-    # Durkz-AMD: a size larger than the display is fitted to it when it was not picked by hand (the template's
+    # Morelarpvnz-AMD: a size larger than the display is fitted to it when it was not picked by hand (the template's
     # 2560x1440), and also when it was while frame generation is chosen: frame generation refuses a picture larger
     # than the window (a 1440p output on a 1080p desktop never generated), and a swap chain larger than the monitor
-    # loses tearing and the driver's frame pacing. DURKZ_KEEP_PICKED_SIZE=1 keeps a picked size anyway. Only this
+    # loses tearing and the driver's frame pacing. MORELARPVNZ_KEEP_PICKED_SIZE=1 keeps a picked size anyway. Only this
     # start's BOGDY_RESOLUTION changes; the settings file keeps what was picked.
     $generator = @($env:BOGDY_FRAME_GENERATOR_START, $env:BOGDY_FRAME_GENERATOR, (Get-BogdySavedSetting -Data $Data -Key 'frame_generator')) |
         Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
     $withFg = "$generator".Trim() -match '^(fsr|xess)$'
-    $fit = (-not $picked) -or ($withFg -and $env:DURKZ_KEEP_PICKED_SIZE -ne '1')
+    $fit = (-not $picked) -or ($withFg -and $env:MORELARPVNZ_KEEP_PICKED_SIZE -ne '1')
     $fittedToDisplay = $false
     if ($fit -and $size -match '^(\d+)x(\d+)$') {
         $want = @([int]$Matches[1], [int]$Matches[2])
@@ -380,7 +380,7 @@ function Set-BogdyOutputSize {
         } catch {}
         if ($screen -and ($want[0] -gt $screen.CurrentHorizontalResolution -or $want[1] -gt $screen.CurrentVerticalResolution)) {
             $fitted = "$($screen.CurrentHorizontalResolution)x$($screen.CurrentVerticalResolution)"
-            $keep = if ($picked) { 'DURKZ_KEEP_PICKED_SIZE=1 keeps yours' } else { 'pick a size in F10 to keep yours' }
+            $keep = if ($picked) { 'MORELARPVNZ_KEEP_PICKED_SIZE=1 keeps yours' } else { 'pick a size in F10 to keep yours' }
             Write-Host "Output size $size is larger than the display ($fitted): $fitted used, so frame generation can run ($keep)."
             $size = $fitted
             $fittedToDisplay = $true
@@ -493,7 +493,7 @@ function Set-BogdyEngineEnvironment {
     .SYNOPSIS
         Sets this start's BOGDY_ environment, the same for PLAY_AMD.ps1 and PREPARE_AMD.ps1.
     .PARAMETER Root
-        The release folder (durkz-amd.exe, fsr\).
+        The release folder (morelarpvnz-amd.exe, fsr\).
     .PARAMETER Cache
         BOGDY_CACHE_DIR.
     .PARAMETER Data
@@ -755,15 +755,15 @@ function Set-BogdyEngineEnvironment {
         'BOGDY_CARD_HEAP_AHEAD' = '1'
         'BOGDY_ASYNC_SAVES' = '1'
         'BOGDY_RETIRE_HOLD' = '1'
-        # Durkz-AMD: RT shaders read a committed hit only behind the hit test. Without it an RDNA 4 card can hang
+        # Morelarpvnz-AMD: RT shaders read a committed hit only behind the hit test. Without it an RDNA 4 card can hang
         # (RX 9070, 22 and 23-12-2026: DRED stopped in b58eb3ca6ee46427 and 3592426e3e9142d8). Part of the cache identity.
         'BOGDY_RT_HIT_GUARD' = '1'
-        # Durkz-AMD: the hit guard alone did not end the hangs (23-12-2026, stopped in 6d7fe7745ab9c6d8, no page fault).
+        # Morelarpvnz-AMD: the hit guard alone did not end the hangs (23-12-2026, stopped in 6d7fe7745ab9c6d8, no page fault).
         # In both runs of that day a ray tracing structure chunk was mapped to NULL within 3 ms of the submission that hung.
         # Keep live structures' chunks mapped, and rebuild the top level instead of refitting it. Runtime only.
         'BOGDY_RT_DEFER_UNMAP' = '1'
         'BOGDY_RT_FULL_TLAS' = '1'
-        # Durkz-AMD: lighting (the longest recording job) is taken first, once a frame. Same picture; +14 % in the city
+        # Morelarpvnz-AMD: lighting (the longest recording job) is taken first, once a frame. Same picture; +14 % in the city
         # upstream on a 5900X + RX 6900 XT, not measured here yet. Runtime only.
         'BOGDY_LIGHTING_FIRST' = '1'
     }
@@ -775,7 +775,7 @@ function Set-BogdyEngineEnvironment {
     $amdNames = try {
         @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { "$($_.PNPDeviceID)" -match 'VEN_1002' } | ForEach-Object { "$($_.Name)" }) -join ' '
     } catch { '' }
-    # Durkz-AMD: the engine's own frames (3x/4x: FSR's in the middle and ours between, frame_generator = bogdy) are shown by
+    # Morelarpvnz-AMD: the engine's own frames (3x/4x: FSR's in the middle and ours between, frame_generator = bogdy) are shown by
     # the layer's own pacer; AMD's swap chain would leave them out. From 20 fps (a second's mean) on: the heavy city runs at 26 to 31.
     $ownFrames = (@($env:BOGDY_FRAME_GENERATOR_START, $env:BOGDY_FRAME_GENERATOR, (Get-BogdySavedSetting -Data $Data -Key 'frame_generator')) |
             Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1) -eq 'bogdy'

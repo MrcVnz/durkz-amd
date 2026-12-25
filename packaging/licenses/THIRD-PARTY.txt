@@ -1,7 +1,7 @@
-Durkz-AMD - third-party files in this package
+Morelarpvnz-AMD - third-party files in this package
 ==============================================
 
-The program (durkz-amd.exe, shader-replace*, scripts) is GPL-3.0-only (GNU GPL version 3): see LICENSE
+The program (morelarpvnz-amd.exe, shader-replace*, scripts) is GPL-3.0-only (GNU GPL version 3): see LICENSE
 and NOTICE.md (the GPL-3.0 programs it is based on). The notices of the libraries compiled into it (Rust
 crates, libdeflate, Opus, D3D12 Memory Allocator, VI-Ultrawide) are in THIRD_PARTY_NOTICES.txt beside LICENSE.
 
@@ -26,5 +26,5 @@ Microsoft Visual C++ Redistributable - not included: see VCRedist-NOTICE.txt.
 Bogdy Menu (MIT) - mods\BogdyMenu.asi and mods\BogdyMenu\ when this package holds them.
   Licence: BogdyMenu-LICENSE.txt; its own third-party notes, when shipped, are in this folder beside it.
 
-All trademarks belong to their owners. Durkz-AMD is not affiliated with or endorsed by any game
+All trademarks belong to their owners. Morelarpvnz-AMD is not affiliated with or endorsed by any game
 publisher, AMD, Intel or Microsoft. No game code, data or assets are included.

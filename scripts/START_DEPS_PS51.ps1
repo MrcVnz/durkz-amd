@@ -1,4 +1,4 @@
-# Durkz-AMD: starter for playing without the launcher and without PowerShell 7 installed.
+# Morelarpvnz-AMD: starter for playing without the launcher and without PowerShell 7 installed.
 # It runs on Windows PowerShell 5.1 (powershell.exe, which every Windows 10/11 has): no pwsh features are used
 # (no ternary, no ??, no [Convert]::ToHexString, no SHA256.HashData). START_PACKAGE.cmd (JUGAR.cmd / PLAY.cmd /
 # PREPARAR.cmd) calls it first; it makes sure the two things the other scripts need are there, then hands the
@@ -6,7 +6,7 @@
 #
 #   1. PowerShell 7: looked for in the usual places and in PATH; if it is not there, the same portable copy the
 #      launcher uses (PowerShell 7.7.1 x64, four release parts of the project's web) is downloaded, checked by SHA-256
-#      (the whole ZIP and pwsh.exe) and unpacked into %LOCALAPPDATA%\DurkzAMD\launcher (this fork's private folder:
+#      (the whole ZIP and pwsh.exe) and unpacked into %LOCALAPPDATA%\MorelarpvnzAMD\launcher (this fork's private folder:
 #      both share it). PATH and policy are not changed.
 #   2. Visual C++ Redistributable x64: its VERSION is read from system32 (minimum 14.44); when missing or older it is
 #      downloaded from Microsoft (aka.ms/vc14), its Authenticode signature (Microsoft Corporation) and its own version
@@ -17,7 +17,7 @@
 # Nothing else is installed. Offline (or -NoDownload, or VICTORY_NO_AUTO_DEPS=1): it only reports what is missing.
 # Exit code: 0 = both there; 2 = PowerShell 7 missing; 3 = Visual C++ missing or older (PowerShell 7 is there).
 param(
-    # Folder of durkz-amd.exe (default: the parent of this script's folder). Only used for an app-local VC++ copy.
+    # Folder of morelarpvnz-amd.exe (default: the parent of this script's folder). Only used for an app-local VC++ copy.
     [string]$Root,
     # A file that receives the full path of pwsh.exe (UTF-8, no BOM, no newline) when it is found or installed.
     [string]$PwshOut,
@@ -120,7 +120,7 @@ function Find-Pwsh {
         if ($p -and [System.IO.Path]::IsPathRooted($p) -and (Test-Path -LiteralPath $p -PathType Leaf)) { return $p }
     }
     if ($env:LOCALAPPDATA) {
-        $portable = Test-Portable (Join-Path $env:LOCALAPPDATA ('DurkzAMD\launcher\' + $script:PortableName))
+        $portable = Test-Portable (Join-Path $env:LOCALAPPDATA ('MorelarpvnzAMD\launcher\' + $script:PortableName))
         if ($portable) { return $portable }
     }
     return $null
@@ -138,7 +138,7 @@ function Save-Download([string]$Url, [string]$Path) {
 
 # Downloads the four release parts, joins them, checks the whole ZIP and pwsh.exe by SHA-256 and moves the copy into place.
 function Install-Portable {
-    $root = Join-Path $env:LOCALAPPDATA 'DurkzAMD\launcher'
+    $root = Join-Path $env:LOCALAPPDATA 'MorelarpvnzAMD\launcher'
     $dir = Join-Path $root $script:PortableName
     $work = Join-Path $root ($script:PortableName + '.' + $PID + '.tmp')
     New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -289,9 +289,9 @@ function Invoke-SelfTest {
         # Audit A #3: a user name with accents (built from code points: this file stays ASCII for 5.1).
         $jose = 'Jos' + [char]0x00E9; $inigo = 'I' + [char]0x00F1 + 'igo'
         $lad = "C:\Users\$jose\AppData\Local"
-        $portable = "$lad\DurkzAMD\launcher\PowerShell-7\pwsh.exe"
+        $portable = "$lad\MorelarpvnzAMD\launcher\PowerShell-7\pwsh.exe"
         $b = Get-PwshOutBytes $portable $lad '' 850
-        Check ([Text.Encoding]::ASCII.GetString($b) -ceq 'LOCALAPPDATA|DurkzAMD\launcher\PowerShell-7\pwsh.exe') 'an accented %LOCALAPPDATA%: written as LOCALAPPDATA|rest'
+        Check ([Text.Encoding]::ASCII.GetString($b) -ceq 'LOCALAPPDATA|MorelarpvnzAMD\launcher\PowerShell-7\pwsh.exe') 'an accented %LOCALAPPDATA%: written as LOCALAPPDATA|rest'
         $b = Get-PwshOutBytes "D:\$inigo\pwsh\pwsh.exe" $lad 'D:\INIGO~1\pwsh\pwsh.exe' 850
         Check ([Text.Encoding]::ASCII.GetString($b) -ceq 'D:\INIGO~1\pwsh\pwsh.exe') 'elsewhere: the ASCII 8.3 short path'
         $b = Get-PwshOutBytes "D:\$inigo\pwsh.exe" $lad '' 850

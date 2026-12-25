@@ -267,7 +267,7 @@ pub(crate) fn push_call(call: impl FnOnce() + Send + 'static) {
     push(Work::Call(Box::new(call)));
 }
 
-/// Durkz-AMD `BOGDY_PRESENT_AHEAD` (off unless `1`; only with submit ahead
+/// Morelarpvnz-AMD `BOGDY_PRESENT_AHEAD` (off unless `1`; only with submit ahead
 /// on and no frame generation): the title's present goes in the line as its
 /// submissions do, and its thread goes on to the next frame. It waited
 /// there 4 to 6 ms a frame in the heavy city for the line to run out
@@ -348,7 +348,7 @@ fn worker() {
         use windows::Win32::System::Threading::*;
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
-    // Durkz-AMD: a core of its own (`BOGDY_CORE_THREADS_SUBMIT`).
+    // Morelarpvnz-AMD: a core of its own (`BOGDY_CORE_THREADS_SUBMIT`).
     crate::cores::core_threads_submit();
     loop {
         let (work, at) = {
@@ -373,7 +373,7 @@ fn worker() {
             std::process::abort();
         }
         add(RUN_US, began.elapsed().as_micros() as u64);
-        // Durkz-AMD: the worker's own processor time so far, for the line's
+        // Morelarpvnz-AMD: the worker's own processor time so far, for the line's
         // "of it on the processor": time running here past it was a wait
         // (the driver holding ExecuteCommandLists while the card is behind).
         WORKER_CPU_100NS.store(thread_cpu_100ns(), Relaxed);
@@ -386,7 +386,7 @@ fn worker() {
     }
 }
 
-/// Durkz-AMD: `bogdy-submit-ahead`'s processor time (kernel and user, 100 ns
+/// Morelarpvnz-AMD: `bogdy-submit-ahead`'s processor time (kernel and user, 100 ns
 /// units) as of its last run, and as of the last line.
 static WORKER_CPU_100NS: AtomicU64 = AtomicU64::new(0);
 static WORKER_CPU_AT_LINE: AtomicU64 = AtomicU64::new(0);
@@ -473,7 +473,7 @@ pub(crate) fn line(frames: f64) {
 mod tests {
     use super::{DONE, Drain, PUSHED, Work, on_processor, opted_value, pending, push, wait_all};
 
-    /// Durkz-AMD: the worker's processor share of its running time.
+    /// Morelarpvnz-AMD: the worker's processor share of its running time.
     #[test]
     fn the_worker_share_on_the_processor() {
         // 10 frames, 400 ms running, 100 ms on the processor: 10 ms a frame, 25%.

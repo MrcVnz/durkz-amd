@@ -630,7 +630,7 @@ pub(crate) fn on_disk(name: &str) -> bool {
     if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name)) {
         return true;
     }
-    // Durkz-AMD: the driver refused blobs of the disk as made by another
+    // Morelarpvnz-AMD: the driver refused blobs of the disk as made by another
     // driver or adapter: those on disk are stale, so a warm-up makes the
     // pipeline now (and replaces its entry) instead of passing it over to a
     // compile on the title's thread at its first draw.
@@ -750,7 +750,7 @@ struct Counts {
     /// by the host (and created without it).
     absent: AtomicU64,
     damaged: AtomicU64,
-    /// Durkz-AMD: loads that failed for want of memory or a removed device,
+    /// Morelarpvnz-AMD: loads that failed for want of memory or a removed device,
     /// the blob kept (not counted as refused).
     load_failed: AtomicU64,
     /// Entries written, and their bytes (header included); writes that
@@ -831,7 +831,7 @@ impl Counts {
 
 static COUNTS: Counts = Counts::new();
 
-/// Durkz-AMD: the driver refused a blob as another driver's or adapter's
+/// Morelarpvnz-AMD: the driver refused a blob as another driver's or adapter's
 /// ([`driver_mismatch`]): what is on disk is stale for this run ([`on_disk`]).
 static STALE_ON_DISK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -926,7 +926,7 @@ pub(super) fn pipeline(
                     return Ok(pso);
                 }
                 Err(e) if !refusal_of_the_blob(e.code()) => {
-                    // Durkz-AMD: out of memory, a removed device: the blob is
+                    // Morelarpvnz-AMD: out of memory, a removed device: the blob is
                     // not at fault, so its entry is kept (not invalidated,
                     // not counted as refused). The pipeline is still made
                     // without it, as before, should the want pass.

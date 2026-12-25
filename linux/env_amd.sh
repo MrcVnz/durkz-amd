@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # VICTORY-SCRIPT-SET: 2.8.0
-# Durkz-AMD on Linux: the same engine environment as scripts/ENV_AMD.ps1 and the parts of PLAY_AMD.ps1
+# Morelarpvnz-AMD on Linux: the same engine environment as scripts/ENV_AMD.ps1 and the parts of PLAY_AMD.ps1
 # that set it. A line-for-line port: change both, or scripts/CHECK_LINUX_PARITY.ps1 fails. Sourced, not run.
 #
 # The caller provides:

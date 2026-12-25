@@ -189,7 +189,7 @@ fn env_number(name: &str, default: u64, least: u64, most: u64) -> u64 {
     }
 }
 
-/// Durkz-AMD (local dev tooling): whether a flag file `name` sits beside the
+/// Morelarpvnz-AMD (local dev tooling): whether a flag file `name` sits beside the
 /// exe, for a launcher that passes no environment.
 pub(crate) fn beside(name: &str) -> bool {
     std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).is_some_and(|flag| flag.is_file())
@@ -218,7 +218,7 @@ fn stalled(last: u64, now: u64) -> bool {
 pub fn start() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        // Durkz-AMD: a launcher that runs the exe directly passes no
+        // Morelarpvnz-AMD: a launcher that runs the exe directly passes no
         // environment, so an empty `profile.on` beside the exe also turns it on.
         let stalls = std::env::var("BOGDY_PROFILE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("stalls"));
         let chains = std::env::var("BOGDY_PROFILE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("chains"));

@@ -388,7 +388,7 @@ fn load() -> Result<String, String> {
     let folder = match std::env::var_os("BOGDY_FSR_PATH") {
         Some(value) if !value.to_string_lossy().trim().is_empty() => std::path::PathBuf::from(value),
         _ => std::env::current_exe()
-            .map_err(|e| format!("cannot locate Durkz-AMD for FSR: {e}"))?
+            .map_err(|e| format!("cannot locate Morelarpvnz-AMD for FSR: {e}"))?
             .parent()
             .ok_or("cannot locate the executable directory for FSR")?
             .join("fsr"),

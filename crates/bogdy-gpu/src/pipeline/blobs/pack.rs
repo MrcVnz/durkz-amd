@@ -38,7 +38,7 @@
 //!   run takes from the copy in memory is appended again.
 //! - Held in memory until the start's queue drains, then let go (its names
 //!   kept, so nothing is appended twice); later reads go to the loose entries.
-//!   Durkz-AMD: a pack of 256 MiB at most stays held in play while 2 GiB of
+//!   Morelarpvnz-AMD: a pack of 256 MiB at most stays held in play while 2 GiB of
 //!   physical memory stays free besides it ([`keep_in_play`]).
 //! - `BOGDY_PIPELINE_PACK=0`: off, exactly as V2.6.0. Only on AMD cards.
 
@@ -605,7 +605,7 @@ pub(super) fn drained() {
         if keep_in_play(len, crate::host::available_physical_ram()) {
             tracing::info!(
                 mb = len >> 20,
-                "pipeline blobs: the pack stays in memory in play (Durkz-AMD): a pipeline made again in the world \
+                "pipeline blobs: the pack stays in memory in play (Morelarpvnz-AMD): a pipeline made again in the world \
                  takes its blob from it, not from a loose entry on disk"
             );
             return;
@@ -615,12 +615,12 @@ pub(super) fn drained() {
     }
 }
 
-/// Durkz-AMD: the most of a pack kept in memory in play ([`keep_in_play`]).
+/// Morelarpvnz-AMD: the most of a pack kept in memory in play ([`keep_in_play`]).
 const KEEP_IN_PLAY_MAX: u64 = 256 << 20;
 /// The physical memory left free besides the pack to keep it.
 const KEEP_IN_PLAY_FREE: u64 = 2 << 30;
 
-/// Durkz-AMD: whether a pack of `len` bytes stays in memory once the start's
+/// Morelarpvnz-AMD: whether a pack of `len` bytes stays in memory once the start's
 /// queue drained. In play, a pipeline released at the start and asked for in
 /// the world is made again from its blob: from a loose entry of about 1 KB, an
 /// open and a read of a file of its own, it took up to 122 ms (one run, a cold
@@ -1100,7 +1100,7 @@ fn parse_used(bytes: &[u8]) -> Option<HashSet<Key>> {
 mod tests {
     use super::*;
 
-    /// Durkz-AMD: a small pack stays held in play only with memory to spare.
+    /// Morelarpvnz-AMD: a small pack stays held in play only with memory to spare.
     #[test]
     fn a_small_pack_stays_in_play_with_memory_to_spare() {
         const GB: u64 = 1 << 30;

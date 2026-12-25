@@ -1,4 +1,4 @@
-//! Durkz-AMD, development only (`BOGDY_HEAP_PROFILE=1`): which code holds the
+//! Morelarpvnz-AMD, development only (`BOGDY_HEAP_PROFILE=1`): which code holds the
 //! layer's heap. One allocation in about [`EVERY`] bytes is kept with its
 //! callers until it is freed; every 10 s the ones still held are written to
 //! `%TEMP%\bogdy-heap-<pid>.tsv` (bytes each stands for, then the callers as

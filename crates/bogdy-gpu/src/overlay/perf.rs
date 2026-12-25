@@ -754,7 +754,7 @@ mod sampler {
         // The wordmark.
         s.logo(area(PAD - 4.0, 6.0, 34.0, 34.0));
         s.flow(PAD + 36.0, 24.0, Align::Left, 8.0, vec![
-            Part::Text { text: "DURKZ".into(), size: 19.0, weight: Weight::Display, colour: neon::IVORY, spacing: 2.0 },
+            Part::Text { text: "MORELARPVNZ".into(), size: 19.0, weight: Weight::Display, colour: neon::IVORY, spacing: 2.0 },
             Part::Text { text: "AMD".into(), size: 19.0, weight: Weight::Display, colour: neon::ACCENT, spacing: 2.0 },
         ]);
         let mut y = 44.0;
@@ -1028,7 +1028,7 @@ mod sampler {
             s.minute = VecDeque::from([20.0, 30.0]);
             s.times.clone_from(&s.minute);
             assert_eq!(s.readout().rate.unwrap().0.round(), 40.0);
-            assert!(s.panel().texts().contains("DURKZ"));
+            assert!(s.panel().texts().contains("MORELARPVNZ"));
         }
 
         /// The panel with made-up figures, written to `BOGDY_UI_SNAPSHOT`.

@@ -59,7 +59,7 @@ pub(crate) fn flag_auto(value: Option<&std::ffi::OsStr>, auto: bool) -> bool {
     }
 }
 
-/// Durkz-AMD, for measuring only: `BOGDY_AB=<name>` turns the change of that
+/// Morelarpvnz-AMD, for measuring only: `BOGDY_AB=<name>` turns the change of that
 /// name on and off every [`AB_US`] of the frame CSV's clock (off first), so
 /// both sides of a comparison are measured in one run, in the same place:
 /// between runs the same exe differs by up to 3 fps. Without the switch (or

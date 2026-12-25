@@ -1,4 +1,4 @@
-# Durkz-AMD on Linux (experimental)
+# Morelarpvnz-AMD on Linux (experimental)
 
 **Not tested on Linux.** These scripts were written and checked on Windows. They follow how upstream
 vodka runs under Proton, and set the same `BOGDY_` environment as the Windows start scripts. Nobody has yet
@@ -35,16 +35,16 @@ The shader compiler comes from the Microsoft Windows SDK; its licence terms appl
 
 | What | Folder |
 |---|---|
-| Saves and `settings.ini` | `~/.local/share/DurkzAMD/data` (`VICTORY_LINUX_DATA` changes the parent) |
-| Logs | `~/.local/share/DurkzAMD/logs` |
-| Shader and pipeline cache | `~/.cache/durkz-amd/bogdy-cache` (`VICTORY_LINUX_CACHE` changes the parent) |
-| Proton prefix | `~/.local/share/DurkzAMD/proton` (`VICTORY_LINUX_PREFIX` changes the parent) |
+| Saves and `settings.ini` | `~/.local/share/MorelarpvnzAMD/data` (`VICTORY_LINUX_DATA` changes the parent) |
+| Logs | `~/.local/share/MorelarpvnzAMD/logs` |
+| Shader and pipeline cache | `~/.cache/morelarpvnz-amd/bogdy-cache` (`VICTORY_LINUX_CACHE` changes the parent) |
+| Proton prefix | `~/.local/share/MorelarpvnzAMD/proton` (`VICTORY_LINUX_PREFIX` changes the parent) |
 
 `settings.ini`, `settings.schema.json`, `effective.json` and `settings.request` sit together in
 `data/7952987A`. The launcher (native) and the engine (under Proton, through `Z:\`) read and write
 the same files, so a change made in the launcher while the game runs reaches it under Wine as on
 Windows (`docs/settings-v3.md`).
-| Remembered game folder | `~/.config/durkz-amd/game-folder.txt` |
+| Remembered game folder | `~/.config/morelarpvnz-amd/game-folder.txt` |
 
 Each run writes `…-runtime.log` (the program's log), `.stdout.log` (Proton's and umu's output) and `.exit.json`.
 Linux keeps only the low byte of a Windows exit code.
@@ -54,7 +54,7 @@ Linux keeps only the low byte of a Windows exit code.
 `BOGDY_*` and `VICTORY_*` variables work as on Windows, for example
 `BOGDY_RT=off bash linux/play.sh`. Variables that name a folder take Windows paths (`Z:\home\...`).
 
-- `VICTORY_LINUX_WIN11=0`: by default, on a Radeon, the prefix reports Windows 11 to `durkz-amd.exe` alone.
+- `VICTORY_LINUX_WIN11=0`: by default, on a Radeon, the prefix reports Windows 11 to `morelarpvnz-amd.exe` alone.
 - On a PC with two GPUs the program uses the first one Direct3D lists; `DXVK_FILTER_DEVICE_NAME` and
   `VKD3D_FILTER_DEVICE_NAME` choose it. When the GPUs are of different makers (AMD or Intel plus NVIDIA),
   `play.sh` prints a warning with the card names; it sets nothing.
@@ -71,13 +71,13 @@ Linux keeps only the low byte of a Windows exit code.
 
 ## AMD only
 
-Durkz-AMD runs on AMD Radeon graphics only (a PC with an AMD card beside another one starts
+Morelarpvnz-AMD runs on AMD Radeon graphics only (a PC with an AMD card beside another one starts
 on the AMD card). Without an AMD card the program stops before it starts the game, with exit code 25, and
 `play.sh` prints, in Spanish and in English:
 
 ```
-DURKZ-AMD ES SOLO PARA AMD RADEON.
-DURKZ-AMD SUPPORTS AMD RADEON ONLY.
+MORELARPVNZ-AMD ES SOLO PARA AMD RADEON.
+MORELARPVNZ-AMD SUPPORTS AMD RADEON ONLY.
 ```
 
 ## Steam Deck (experimental, not tested)
@@ -102,7 +102,7 @@ arguments (set the variable by hand).
 
 ## How it runs, and what is built (read this before compiling)
 
-There is **no native Linux build of the engine**. `durkz-amd.exe` is a Windows program (target
+There is **no native Linux build of the engine**. `morelarpvnz-amd.exe` is a Windows program (target
 `x86_64-pc-windows-msvc`, Win32 and Direct3D 12 hooks, `windows` crates). On Linux the same `.exe` of the
 Windows release runs under Proton, with Direct3D 12 translated to Vulkan by vkd3d-proton. What is Linux-native
 is only this folder (`play.sh`, `setup.sh`, `common.sh`, `env_amd.sh`) and, optionally, the launcher (see its
@@ -112,7 +112,7 @@ Consequences, with exact steps:
 
 1. **Build the engine on Windows** (the supported way, the one the releases use):
    `pwsh scripts/BUILD_AMD.ps1` (Rust toolchain pinned in `rust-toolchain.toml`, MSVC build tools). The result
-   is `build/artifacts/<commit>-x86-64-v3-<time>/durkz-amd.exe` plus its SHA-256.
+   is `build/artifacts/<commit>-x86-64-v3-<time>/morelarpvnz-amd.exe` plus its SHA-256.
 2. **Package it** with `pwsh scripts/PACKAGE_AMD.ps1`. The package already carries this `linux/` folder and
    `scripts/engine-switches.txt`, which `env_amd.sh` reads at run time.
 3. **Copy the whole extracted package to Linux** and follow "Start" above.
@@ -159,10 +159,10 @@ fingerprint file is regenerated only with `-Update`, **after** the port: never r
 
 ---
 
-# Durkz-AMD en Linux (experimental) - resumen en espanol
+# Morelarpvnz-AMD en Linux (experimental) - resumen en espanol
 
 **No probado en Linux.** El juego corre con Proton (Direct3D 12 a Vulkan con vkd3d-proton) usando el mismo
-`durkz-amd.exe` de la version de Windows. **No hay version nativa de Linux del motor**: el `.exe` se compila
+`morelarpvnz-amd.exe` de la version de Windows. **No hay version nativa de Linux del motor**: el `.exe` se compila
 en Windows (`pwsh scripts/BUILD_AMD.ps1`), se empaqueta (`scripts/PACKAGE_AMD.ps1`) y el paquete entero se copia
 a Linux, donde `linux/play.sh` lo arranca con `umu-run` y GE-Proton 11-16 o superior (o Proton oficial).
 Compilar el `.exe` desde Linux no esta soportado ni probado.

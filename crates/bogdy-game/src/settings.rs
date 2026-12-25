@@ -1568,7 +1568,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "discord_presence",
         page: Page::Picture,
         label: "Discord Rich Presence",
-        about: "Shows on your Discord profile that you play with Durkz-AMD. Local only: it speaks to the Discord app on this PC through its pipe (needs PowerShell 7), no other network.",
+        about: "Shows on your Discord profile that you play with Morelarpvnz-AMD. Local only: it speaks to the Discord app on this PC through its pipe (needs PowerShell 7), no other network.",
         // bogdy_hle::discord: the engine owns the presence while the title
         // runs (the launcher sets none); VICTORY_DISCORD_PRESENCE=0 wins.
         target: Target::Switch(Switch::DiscordPresence),

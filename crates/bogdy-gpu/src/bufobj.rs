@@ -68,7 +68,7 @@ pub(crate) mod rings;
 /// `BOGDY_OBJECT_DIRECT` (upstream #5707): an object's copy in CPU-mapped
 /// card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`), written in place at first use
 /// and a write lock's close where safe (`crate::shadow::objdirect`).
-/// Opt-in (`1|on|true|yes`), as upstream: Durkz-AMD ran it on by default on
+/// Opt-in (`1|on|true|yes`), as upstream: Morelarpvnz-AMD ran it on by default on
 /// AMD and lost the device four times in a day (page faults on freed
 /// memory), even with its buffers outliving their copies
 /// (`objdirect::bury`). Read once.

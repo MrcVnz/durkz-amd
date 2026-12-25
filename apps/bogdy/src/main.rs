@@ -22,7 +22,7 @@ mod shader;
 mod subrender;
 mod subrender_order;
 mod translate;
-// Durkz-AMD: a game run started without the start script goes through it.
+// Morelarpvnz-AMD: a game run started without the start script goes through it.
 mod viascript;
 mod weather;
 
@@ -151,9 +151,9 @@ static BUILD_ID: &str = concat!("BOGDY-BUILD-ID:", env!("BOGDY_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
-    name = "durkz-amd",
+    name = "morelarpvnz-amd",
     version,
-    about = "Durkz-AMD: run an Xbox Series title on Windows"
+    about = "Morelarpvnz-AMD: run an Xbox Series title on Windows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -320,7 +320,7 @@ fn main() -> Result<()> {
     // V3.0 (T2): mimalloc's figures in the log at the end of the run.
     #[cfg(windows)]
     bogdy_gpu::allocrate::set_end_stats(allocator_end_stats);
-    // Durkz-AMD: a game run started without the start script (a launcher's
+    // Morelarpvnz-AMD: a game run started without the start script (a launcher's
     // custom runner naming this executable) goes through the package's own
     // PLAY_AMD.ps1, for its AMD environment, output size and log.
     #[cfg(windows)]
@@ -614,11 +614,11 @@ mod tests {
     #[test]
     fn only_a_game_run_gets_the_direct_log() {
         let args = |list: &[&str]| list.iter().map(std::ffi::OsString::from).collect::<Vec<_>>().into_iter();
-        assert!(is_game_run(args(&["durkz-amd.exe", "run", "game.exe", "--execute"])));
-        assert!(is_game_run(args(&["durkz-amd.exe", "run", "--execute", "game.exe", "--", "-x"])));
-        assert!(!is_game_run(args(&["durkz-amd.exe", "run", "game.exe"])));
-        assert!(!is_game_run(args(&["durkz-amd.exe", "run", "game.exe", "--", "--execute"])));
-        assert!(!is_game_run(args(&["durkz-amd.exe", "prepare"])));
-        assert!(!is_game_run(args(&["durkz-amd.exe"])));
+        assert!(is_game_run(args(&["morelarpvnz-amd.exe", "run", "game.exe", "--execute"])));
+        assert!(is_game_run(args(&["morelarpvnz-amd.exe", "run", "--execute", "game.exe", "--", "-x"])));
+        assert!(!is_game_run(args(&["morelarpvnz-amd.exe", "run", "game.exe"])));
+        assert!(!is_game_run(args(&["morelarpvnz-amd.exe", "run", "game.exe", "--", "--execute"])));
+        assert!(!is_game_run(args(&["morelarpvnz-amd.exe", "prepare"])));
+        assert!(!is_game_run(args(&["morelarpvnz-amd.exe"])));
     }
 }

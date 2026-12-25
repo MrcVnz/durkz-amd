@@ -1,8 +1,8 @@
 @echo off
-rem Durkz-AMD: double-click start of the package without the launcher (JUGAR.cmd / PLAY.cmd /
+rem Morelarpvnz-AMD: double-click start of the package without the launcher (JUGAR.cmd / PLAY.cmd /
 rem PREPARAR.cmd call this). %1 = es | en, %2 = play | prepare.
 rem Play: checks PowerShell 7 and the x64 Visual C++ runtime, asks the game folder once and keeps it
-rem in game-folder.txt beside durkz-amd.exe, then starts scripts\PLAY_AMD.ps1.
+rem in game-folder.txt beside morelarpvnz-amd.exe, then starts scripts\PLAY_AMD.ps1.
 rem Prepare: scripts\PREPARE_AMD.ps1 with the same folder (and the same, empty, switches).
 rem No delayed expansion and no parenthesised blocks around paths: folder names may hold ! ( ) &.
 setlocal EnableExtensions DisableDelayedExpansion
@@ -18,7 +18,7 @@ set "ROOT=%~dp0.."
 for %%I in ("%ROOT%") do set "ROOT=%%~fI"
 set "FOLDER_FILE=%ROOT%\game-folder.txt"
 
-if not exist "%ROOT%\durkz-amd.exe" goto no_exe
+if not exist "%ROOT%\morelarpvnz-amd.exe" goto no_exe
 rem V2.7: a missing D3D12Core.dll or FSR loader no longer stops here: PLAY_AMD.ps1 and PREPARE_AMD.ps1 run
 rem CHECK_DEPS_AMD.ps1 first, which downloads them (pinned SHA-256) or says clearly what is still missing.
 set "DLLS_=1"
@@ -64,7 +64,7 @@ if defined GAMEDIR call :clean_gamedir
 if defined GAMEDIR if exist "%GAMEDIR%\game_scarlett_master.exe" goto play
 rem Let PLAY resolve the configured path itself, without piping Unicode paths through cmd.
 set "GAMEDIR="
-"%PWSH_EXE%" -NoProfile -ExecutionPolicy Bypass -Command ". (Join-Path $env:ROOT 'scripts\START_CHECKS_AMD.ps1'); if (!(Resolve-DurkzGameDirectory)) { exit 1 }"
+"%PWSH_EXE%" -NoProfile -ExecutionPolicy Bypass -Command ". (Join-Path $env:ROOT 'scripts\START_CHECKS_AMD.ps1'); if (!(Resolve-MorelarpvnzGameDirectory)) { exit 1 }"
 if not errorlevel 1 goto play
 
 :ask
@@ -94,8 +94,8 @@ if "%LANG_%"=="en" echo Saved in game-folder.txt (delete it to choose another fo
 set "CODE=%ERRORLEVEL%"
 if "%CODE%"=="0" goto end
 echo.
-if "%LANG_%"=="es" echo El juego termino con el codigo %CODE%. Los registros estan en %LOCALAPPDATA%\DurkzAMD\amd-preload-v1\logs
-if "%LANG_%"=="en" echo The game ended with code %CODE%. The logs are in %LOCALAPPDATA%\DurkzAMD\amd-preload-v1\logs
+if "%LANG_%"=="es" echo El juego termino con el codigo %CODE%. Los registros estan en %LOCALAPPDATA%\MorelarpvnzAMD\amd-preload-v1\logs
+if "%LANG_%"=="en" echo The game ended with code %CODE%. The logs are in %LOCALAPPDATA%\MorelarpvnzAMD\amd-preload-v1\logs
 pause
 goto end
 
@@ -117,8 +117,8 @@ pause
 goto end
 
 :no_exe
-if "%LANG_%"=="es" echo No se encuentra durkz-amd.exe junto a esta carpeta. Descomprime el ZIP completo.
-if "%LANG_%"=="en" echo durkz-amd.exe was not found. Extract the whole ZIP.
+if "%LANG_%"=="es" echo No se encuentra morelarpvnz-amd.exe junto a esta carpeta. Descomprime el ZIP completo.
+if "%LANG_%"=="en" echo morelarpvnz-amd.exe was not found. Extract the whole ZIP.
 set "CODE=1"
 pause
 goto end

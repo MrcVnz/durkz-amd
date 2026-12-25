@@ -97,7 +97,7 @@ fn log_path(configured: Option<std::ffi::OsString>, fallback: Option<&Path>) -> 
     }
 }
 
-/// `<LOCALAPPDATA>/DurkzAMD/amd-preload-v1/logs/direct-<ms>-<pid>-runtime.log`:
+/// `<LOCALAPPDATA>/MorelarpvnzAMD/amd-preload-v1/logs/direct-<ms>-<pid>-runtime.log`:
 /// the log of a run started without the start script (which sends stderr
 /// to its own file), so a custom runner that starts the executable
 /// directly still leaves a log in the runner's own folder.
@@ -108,7 +108,7 @@ pub fn direct_run_log(local_app_data: Option<std::ffi::OsString>) -> Option<std:
         .map_or(0, |d| d.as_millis());
     Some(
         std::path::PathBuf::from(base)
-            .join("DurkzAMD")
+            .join("MorelarpvnzAMD")
             .join("amd-preload-v1")
             .join("logs")
             .join(format!("direct-{ms}-{}-runtime.log", std::process::id())),
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(log_path(Some("C:/x.log".into()), Some(&fallback)).as_deref(), Some(Path::new("C:/x.log")));
         assert_eq!(log_path(None, None), None);
         let direct = direct_run_log(Some("C:/local".into())).unwrap();
-        assert!(direct.starts_with(Path::new("C:/local").join("DurkzAMD").join("amd-preload-v1").join("logs")));
+        assert!(direct.starts_with(Path::new("C:/local").join("MorelarpvnzAMD").join("amd-preload-v1").join("logs")));
         assert!(direct.to_string_lossy().ends_with("-runtime.log"));
         assert_eq!(direct_run_log(Some("".into())), None);
         assert_eq!(direct_run_log(None), None);

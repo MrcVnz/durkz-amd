@@ -44,9 +44,9 @@ pub enum Tone {
     Later,
     /// A colour of its own (the performance panel's memory pools).
     Rgb([u8; 3]),
-    /// The brand's blue (`Durkz-AMD`).
+    /// The brand's blue (`Morelarpvnz-AMD`).
     Brand,
-    /// The second accent (`BY DURKZ`).
+    /// The second accent (`BY MORELARPVNZ`).
     Second,
 }
 
@@ -339,8 +339,8 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 }
 
 impl OverlayPalette {
-    /// Durkz-AMD's own (the default): [`theme`].
-    const DURKZ: Self = Self {
+    /// Morelarpvnz-AMD's own (the default): [`theme`].
+    const MORELARPVNZ: Self = Self {
         bg: theme::GROUND_BOTTOM,
         bg_elevated: theme::GROUND_TOP,
         surface: [0x13, 0x19, 0x23],
@@ -455,7 +455,7 @@ impl OverlayPalette {
     fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             // ("bogdy": the name the default had before.)
-            "durkz" | "bogdy" => Some(Self::DURKZ),
+            "morelarpvnz" | "bogdy" => Some(Self::MORELARPVNZ),
             "ember" => Some(Self::EMBER),
             "obsidian" => Some(Self::OBSIDIAN),
             "paper" => Some(Self::PAPER),
@@ -467,7 +467,7 @@ impl OverlayPalette {
     }
 
     fn parse(spec: &str) -> Self {
-        let mut p = Self::DURKZ;
+        let mut p = Self::MORELARPVNZ;
         for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some((key, val)) = part.split_once('=') {
                 if key.eq_ignore_ascii_case("preset") {
@@ -519,7 +519,7 @@ fn palette() -> &'static OverlayPalette {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| OverlayPalette::parse(&s))
-            .unwrap_or(OverlayPalette::DURKZ)
+            .unwrap_or(OverlayPalette::MORELARPVNZ)
     })
 }
 
@@ -1201,9 +1201,9 @@ mod theme_tests {
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);
-        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::DURKZ);
-        assert_eq!(OverlayPalette::parse("bogdy"), OverlayPalette::DURKZ);
-        assert_eq!(OverlayPalette::parse("durkz"), OverlayPalette::DURKZ);
+        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::MORELARPVNZ);
+        assert_eq!(OverlayPalette::parse("bogdy"), OverlayPalette::MORELARPVNZ);
+        assert_eq!(OverlayPalette::parse("morelarpvnz"), OverlayPalette::MORELARPVNZ);
 
         let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
         assert_eq!(custom.bg, [0x10, 0x10, 0x10]);

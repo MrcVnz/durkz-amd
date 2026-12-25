@@ -738,7 +738,7 @@ fn d3d12_files_text(original: &str) -> Explained {
     Explained {
         code: EXIT_D3D12_FILES,
         message: format!(
-            "the Direct3D 12 files beside durkz-amd.exe (the D3D12 folder, D3D12Core.dll) are missing or \
+            "the Direct3D 12 files beside morelarpvnz-amd.exe (the D3D12 folder, D3D12Core.dll) are missing or \
              not the ones this version needs: extract the whole ZIP again, with its folders, or let the start \
              script download them. ({original})"
         ),

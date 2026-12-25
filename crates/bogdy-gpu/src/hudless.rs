@@ -18,7 +18,7 @@
 //! takes the first copy submitted for it since the target's last present.
 //! DLSS (Streamline) is not touched: it keeps its own colour.
 //!
-//! Durkz-AMD: where the composite draws into a texture of the title's own
+//! Morelarpvnz-AMD: where the composite draws into a texture of the title's own
 //! that a last pass (a dither) then puts into the presented one, no draw
 //! into the presented texture is the composite and nothing was copied: the
 //! HUD and subtitles were generated with the scene and shook. There the
@@ -138,7 +138,7 @@ fn parse_switch(value: Option<&str>) -> Option<bool> {
 static SHOWN: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static SHOWN_NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// Durkz-AMD: the description of the last presented texture: where the
+/// Morelarpvnz-AMD: the description of the last presented texture: where the
 /// interface is composed into a texture of the title's own that a last
 /// pass then puts into the presented one, the ring's textures are made like
 /// this ([`before_composite_elsewhere`]).
@@ -155,7 +155,7 @@ struct Copied {
     pre: Option<Pre>,
 }
 
-/// Durkz-AMD: the colour without the interface where the title composes
+/// Morelarpvnz-AMD: the colour without the interface where the title composes
 /// the interface into a texture of its own (`source`) and a last pass
 /// (a dither) puts that into the presented texture. `before` is `source`
 /// copied in front of the composite; at the present, `source` (with the
@@ -192,7 +192,7 @@ struct HudlessTextures {
     textures: Vec<ID3D12Resource>,
     /// The description they were made with (V2.8: the ring grows with it).
     desc: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
-    /// Durkz-AMD ([`Pre`]): beside each ring texture, the copy of the
+    /// Morelarpvnz-AMD ([`Pre`]): beside each ring texture, the copy of the
     /// title's own texture in front of the composite, made when first
     /// wanted, like `before_desc`; and the two copies a present composes
     /// from (one pair: the presents' lists run in turn on one queue).
@@ -334,7 +334,7 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
 /// drawing anywhere.
 static SEEN_COMPOSITE: AtomicBool = AtomicBool::new(false);
 
-/// Durkz-AMD: until the interface composite is seen, the pipelines that
+/// Morelarpvnz-AMD: until the interface composite is seen, the pipelines that
 /// blend one triangle over a texture of the presented one's size are named
 /// in the log, once each (16 at most): the composite is one of them if the
 /// title's shaders for it changed.
@@ -368,7 +368,7 @@ fn name_blending_triangle(texture: &ID3D12Resource, pipeline: &HostPipeline) {
     );
 }
 
-/// Durkz-AMD: the interface composite drawing into `texture`, a texture of
+/// Morelarpvnz-AMD: the interface composite drawing into `texture`, a texture of
 /// the title's own (not one it presents), as GTA VI does where a last pass
 /// (its dither) puts that texture into the presented one: the texture as it
 /// is now is copied beside a ring texture, and the present composes the
@@ -427,7 +427,7 @@ fn before_composite_elsewhere(list: &HostList, target: This, texture: &ID3D12Res
 /// One of the ring's textures the colour without the interface goes to
 /// (the first of them, from `id` on, that no pending or submitted copy
 /// still names), made like `desc` (the presented texture's) in the swap
-/// chain's format; with `before` (Durkz-AMD, [`Pre`]: the description of
+/// chain's format; with `before` (Morelarpvnz-AMD, [`Pre`]: the description of
 /// the title's texture the composite draws into), also the copy beside it
 /// and the scratch pair. `None` if a texture is no plain 2D texture of a
 /// format that is shown, or all are in use.
@@ -647,7 +647,7 @@ pub(crate) fn presented(shown: &ID3D12Resource) -> Option<Hudless> {
         trim_ring();
         let take = |n: usize| HUD_COUNTS[n].swap(0, Ordering::Relaxed);
         let counts = [HUD_COPIES, HUD_TAGGED, HUD_MISSING, HUD_COMPOSITES, HUD_AGAIN, HUD_OTHERS, HUD_BUSY].map(take);
-        // (Durkz-AMD: in the log while FSR generates; it says whether the
+        // (Morelarpvnz-AMD: in the log while FSR generates; it says whether the
         // HUD is kept out of the generated pictures.)
         if wanted() {
             let [copies, tagged, missing, composites, again, others, busy] = counts;
@@ -702,7 +702,7 @@ fn descriptor_slots_wait_for_their_own_submission() {
 /// Colours without the interface composed at a present ([`combine`]).
 static COMBINED: AtomicU64 = AtomicU64::new(0);
 
-/// Durkz-AMD ([`Pre`]): records into `list`, a list of the layer's own run
+/// Morelarpvnz-AMD ([`Pre`]): records into `list`, a list of the layer's own run
 /// at the present on the graphics queue, the colour without the interface
 /// into `out` (the ring texture, at rest as a copy's destination, as it is
 /// left): `shown` (the presented texture) plus the copy in front of the

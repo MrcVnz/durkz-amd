@@ -301,9 +301,9 @@ and listed in licenses\THIRD-PARTY.txt. The Visual C++ runtime is not included (
 - `shaders/replace/0aa7934094794dbf.compute.hlsl`: Adapted from iws322112, LarpCity #183 via lucasreis1, bogdy-rdna #51.
 - `shaders/replace-amd/0aa7934094794dbf.compute.hlsl`: the same program, copied for the AMD set (V2.5; used only under Wine).
 
-Durkz-AMD is a modified version of VIctory Bogdy (GPL-3.0). From 2026-12-24 its F9 and F10 panels have their own name,
+Morelarpvnz-AMD is a modified version of VIctory Bogdy (GPL-3.0). From 2026-12-24 its F9 and F10 panels have their own name,
 logo and colours, and the frame generator called "Bogdy (experimental)" upstream is shown as "Experimental".
 
 ## Trademarks and the game
 
-Durkz-AMD is an unofficial, community project. It is not made, endorsed, sponsored or approved by Rockstar Games, Take-Two Interactive, Microsoft, Sony or AMD, and has no connection with them. Grand Theft Auto, GTA, Xbox, PlayStation, Radeon and other names are trademarks of their owners, used here only to say what the program works with. See "Legal" in `README.md`.
+Morelarpvnz-AMD is an unofficial, community project. It is not made, endorsed, sponsored or approved by Rockstar Games, Take-Two Interactive, Microsoft, Sony or AMD, and has no connection with them. Grand Theft Auto, GTA, Xbox, PlayStation, Radeon and other names are trademarks of their owners, used here only to say what the program works with. See "Legal" in `README.md`.

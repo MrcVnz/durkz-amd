@@ -1,13 +1,13 @@
-//! Durkz-AMD: a game run started without the start script (a launcher's
-//! custom runner that names `durkz-amd.exe` itself) goes through the
+//! Morelarpvnz-AMD: a game run started without the start script (a launcher's
+//! custom runner that names `morelarpvnz-amd.exe` itself) goes through the
 //! package's own `scripts\PLAY_AMD.ps1` once, so it gets the same start as
 //! the script's: the AMD environment of `ENV_AMD.ps1` (frame generation's
 //! colour without the interface and pacing, card memory target, the wave
 //! size the prepared pipelines were made with), the output size of the
 //! settings file, a log of its own and the safety net after a GPU hang.
 //!
-//! The script marks the engine it starts (`DURKZ_VIA_SCRIPT`), so this is
-//! done once. `DURKZ_DIRECT=1` runs as asked, without the script. Where the
+//! The script marks the engine it starts (`MORELARPVNZ_VIA_SCRIPT`), so this is
+//! done once. `MORELARPVNZ_DIRECT=1` runs as asked, without the script. Where the
 //! script is not there, the run goes on as asked; where PowerShell 7 is not,
 //! `scripts\START_DEPS_PS51.ps1` fetches its verified portable copy first.
 
@@ -15,10 +15,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// The engine started by the start script carries this.
-pub(crate) const MARK: &str = "DURKZ_VIA_SCRIPT";
+pub(crate) const MARK: &str = "MORELARPVNZ_VIA_SCRIPT";
 /// The engine that asked the script to start the game: the script's
 /// "already running" check leaves it out.
-const PARENT: &str = "DURKZ_PARENT_PID";
+const PARENT: &str = "MORELARPVNZ_PARENT_PID";
 
 /// What the script is told of a `run ... --execute` command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -67,7 +67,7 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Start> {
 /// by it, not told to run directly.
 pub(crate) fn wanted(var: impl Fn(&str) -> Option<OsString>) -> bool {
     let set = |k: &str| var(k).is_some_and(|v| !v.is_empty());
-    !set(MARK) && var("DURKZ_DIRECT").is_none_or(|v| v != "1")
+    !set(MARK) && var("MORELARPVNZ_DIRECT").is_none_or(|v| v != "1")
 }
 
 /// `pwsh.exe` on the PATH, else PowerShell 7's own folder.
@@ -82,7 +82,7 @@ fn pwsh(path: Option<OsString>, program_files: Option<OsString>) -> Option<PathB
 /// The portable PowerShell 7 that `START_DEPS_PS51.ps1` keeps (it checks the
 /// archive and `pwsh.exe` by SHA-256 before moving the folder into place).
 fn portable_pwsh(local: Option<OsString>) -> Option<PathBuf> {
-    let kept = Path::new(&local?).join("DurkzAMD").join("launcher");
+    let kept = Path::new(&local?).join("MorelarpvnzAMD").join("launcher");
     let mut found: Vec<PathBuf> = std::fs::read_dir(kept)
         .ok()?
         .flatten()
@@ -133,7 +133,7 @@ pub(crate) fn run(exe: &Path, start: &Start) -> Option<i32> {
     }
     let game_dir = start.game.parent().filter(|d| !d.as_os_str().is_empty())?;
     let Some(pwsh) = find_pwsh().or_else(|| fetch_pwsh(root)) else {
-        eprintln!("durkz-amd: PowerShell 7 (pwsh.exe) not found: started without scripts\\PLAY_AMD.ps1 (no AMD start settings)");
+        eprintln!("morelarpvnz-amd: PowerShell 7 (pwsh.exe) not found: started without scripts\\PLAY_AMD.ps1 (no AMD start settings)");
         return None;
     };
     let mut cmd = std::process::Command::new(pwsh);
@@ -149,11 +149,11 @@ pub(crate) fn run(exe: &Path, start: &Start) -> Option<i32> {
     if let Some(console) = &start.console {
         cmd.arg("-Console").arg(console);
     }
-    eprintln!("durkz-amd: started without the start script: running {} (DURKZ_DIRECT=1 skips it)", script.display());
+    eprintln!("morelarpvnz-amd: started without the start script: running {} (MORELARPVNZ_DIRECT=1 skips it)", script.display());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("durkz-amd: could not start {}: {e}; started without it", script.display());
+            eprintln!("morelarpvnz-amd: could not start {}: {e}; started without it", script.display());
             return None;
         }
     };
@@ -163,7 +163,7 @@ pub(crate) fn run(exe: &Path, start: &Start) -> Option<i32> {
     match child.wait() {
         Ok(status) => Some(status.code().unwrap_or(1)),
         Err(e) => {
-            eprintln!("durkz-amd: lost the start script: {e}");
+            eprintln!("morelarpvnz-amd: lost the start script: {e}");
             Some(1)
         }
     }
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn only_a_plain_game_run_goes_through_the_script() {
-        let start = parse(&args(&["durkz-amd.exe", "run", r"C:\g\game.exe", "--execute"])).unwrap();
+        let start = parse(&args(&["morelarpvnz-amd.exe", "run", r"C:\g\game.exe", "--execute"])).unwrap();
         assert_eq!(start, Start { game: PathBuf::from(r"C:\g\game.exe"), console: None });
         let start = parse(&args(&["x", "run", "--execute", "--console", "series-s", "g.exe", "--", "-skipToIIS"])).unwrap();
         assert_eq!(start.console.as_deref(), Some("series-s"));
@@ -244,8 +244,8 @@ mod tests {
         };
         assert!(wanted(env(&[])));
         assert!(!wanted(env(&[(MARK, "1")])));
-        assert!(!wanted(env(&[("DURKZ_DIRECT", "1")])));
-        assert!(wanted(env(&[("DURKZ_DIRECT", "0"), (MARK, "")])));
+        assert!(!wanted(env(&[("MORELARPVNZ_DIRECT", "1")])));
+        assert!(wanted(env(&[("MORELARPVNZ_DIRECT", "0"), (MARK, "")])));
     }
 
     #[test]
@@ -256,8 +256,8 @@ mod tests {
 
     #[test]
     fn the_portable_pwsh_is_taken_only_once_it_is_in_place() {
-        let local = std::env::temp_dir().join(format!("durkz-pwsh-{}", std::process::id()));
-        let kept = local.join("DurkzAMD").join("launcher");
+        let local = std::env::temp_dir().join(format!("morelarpvnz-pwsh-{}", std::process::id()));
+        let kept = local.join("MorelarpvnzAMD").join("launcher");
         let put = |folder: &str| {
             std::fs::create_dir_all(kept.join(folder)).unwrap();
             std::fs::write(kept.join(folder).join("pwsh.exe"), b"x").unwrap();

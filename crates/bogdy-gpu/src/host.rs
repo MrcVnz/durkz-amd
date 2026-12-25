@@ -359,7 +359,7 @@ fn keep_copy(number: u64, (lease, list): Small) {
     COPY_LISTS.lock().unwrap_or_else(|e| e.into_inner()).push((number, Some(lease), list));
 }
 
-/// Durkz-AMD, `BOGDY_TILED_COPY_QUEUE=1` (off by default): the copies into
+/// Morelarpvnz-AMD, `BOGDY_TILED_COPY_QUEUE=1` (off by default): the copies into
 /// reserved buffers (pieces, buffer objects, taken buffers) on a copy queue of
 /// their own. They wait for the graphics queue to reach the tile mappings, and
 /// on the shared queue the fed heap's later copies waited with them. The two
@@ -2310,7 +2310,7 @@ fn resource_bytes_by(desc: &D3D12_RESOURCE_DESC, reserved: bool, real: bool) -> 
 /// [`retire_in`]'s queueing into the hold `held` (the hold on, outside a
 /// submission's own window): true if the keeper should look.
 fn retire_held_in(held: &crate::hangring::Hold<Retired>, object: Retired, hold: u64, started: u64, now: u64, bytes: u64) -> bool {
-    // Durkz-AMD: each object's bytes once (`crate::hangring::HoldQueue::push_keyed`).
+    // Morelarpvnz-AMD: each object's bytes once (`crate::hangring::HoldQueue::push_keyed`).
     let key = held_key(&*object.0);
     held.push_keyed(started, hold, now, bytes, key, object)
 }
@@ -17880,7 +17880,7 @@ impl Host {
         if let Some(made) = self.upload_buffer_once(pool, size, false) {
             return Some(made);
         }
-        // Durkz-AMD: out of upload memory the bytes of the caller would be
+        // Morelarpvnz-AMD: out of upload memory the bytes of the caller would be
         // dropped (a heap range or a buffer's copy never reaching the card).
         // The upload arenas idle in every user's queue are let go first (their
         // pieces finished: `Staging::trim` with no idle time), which gives
@@ -17971,7 +17971,7 @@ impl Host {
     }
 }
 
-/// Durkz-AMD: upload buffers asked again after letting idle arenas go
+/// Morelarpvnz-AMD: upload buffers asked again after letting idle arenas go
 /// ([`Host::upload_buffer`]).
 static UPLOAD_RETRIES: AtomicU64 = AtomicU64::new(0);
 
@@ -18278,7 +18278,7 @@ struct Meter {
     copy_stats_frames: u64,
     drawn: u64,
     logged: std::time::Instant,
-    /// Durkz-AMD: frames since the last logged line. The counters drained
+    /// Morelarpvnz-AMD: frames since the last logged line. The counters drained
     /// only at that line sum its whole window (about 5 s), so they are
     /// divided by these, not by the last second's frames.
     logged_frames: f64,
@@ -18390,7 +18390,7 @@ impl Meter {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             frame_dt_us = dt_us;
             self.intervals.push(dt_us);
-            // Durkz-AMD: the run's histogram (not the start's pipeline hold).
+            // Morelarpvnz-AMD: the run's histogram (not the start's pipeline hold).
             if !crate::pipeline::startup_active() {
                 crate::frametimes::rendered(dt_us);
             }
@@ -18951,7 +18951,7 @@ impl Host {
                              picture (BOGDY_SWAPCHAIN_WINDOW=0: the picture's size, as before)"
                         );
                     }
-                    // Durkz-AMD: with frame generation on, a picture larger
+                    // Morelarpvnz-AMD: with frame generation on, a picture larger
                     // than the window keeps its own size: the generation is
                     // made for the swap chain and refuses inputs larger than
                     // it (a 2560x1440 render upscaled to 3840x2160 on a

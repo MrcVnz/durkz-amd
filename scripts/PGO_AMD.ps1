@@ -1,4 +1,4 @@
-# Durkz-AMD: the PGO (profile-guided optimisation) pipeline in three steps around BUILD_AMD.ps1 -Pgo.
+# Morelarpvnz-AMD: the PGO (profile-guided optimisation) pipeline in three steps around BUILD_AMD.ps1 -Pgo.
 # Nothing here is the release build: a PGO exe is only published after an A/B win (docs\v2.7\PGO.md).
 #   -Step Status    what is there: llvm-profdata, the instrumented exe, the profile files, the merged profile.
 #   -Step Generate  builds the instrumented exe (BUILD_AMD.ps1 -Pgo Generate) and remembers its folder.
@@ -58,7 +58,7 @@ switch ($Step) {
         $built = ($lines | Where-Object { "$_" -like 'BUILT=*' } | Select-Object -Last 1) -replace '^BUILT=', ''
         if (!$built) { throw 'BUILD_AMD.ps1 printed no BUILT= line' }
         New-Item -ItemType Directory -Force $pgoDir | Out-Null
-        Join-Path $built 'durkz-amd.exe' | Set-Content -LiteralPath $lastExe -Encoding utf8
+        Join-Path $built 'morelarpvnz-amd.exe' | Set-Content -LiteralPath $lastExe -Encoding utf8
         Write-Host "Next: pwsh -File scripts\PGO_AMD.ps1 -Step Train   (one normal session, then close the game from its menu)"
     }
     'Train' {

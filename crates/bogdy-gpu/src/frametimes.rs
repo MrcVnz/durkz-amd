@@ -1,4 +1,4 @@
-//! Durkz-AMD: the whole run's frame times, for one closing line beside the
+//! Morelarpvnz-AMD: the whole run's frame times, for one closing line beside the
 //! 5 s lines: the title's frames (rendered) by percentile and their lows,
 //! and the pictures presented (the title's own plus those frame generation
 //! made), so a run with and without frame generation, or this fork and the
@@ -114,7 +114,7 @@ fn text(hist: &[u32], frames: u64, total_us: u64, counts: [u64; 3], presented: u
     let p = |s| percentile_ms(hist, frames, s);
     let (p50, p95, p99, p999) = (p(0.5), p(0.95), p(0.99), p(0.999));
     Some(format!(
-        "frame times of the run (Durkz-AMD): {frames} title frames over {seconds:.0} s, rendered {:.1} fps average; \
+        "frame times of the run (Morelarpvnz-AMD): {frames} title frames over {seconds:.0} s, rendered {:.1} fps average; \
          frame time median {p50:.2} ms, 95th percentile {p95:.2}, 99th {p99:.2}, 99.9th {p999:.2}, longest {:.1}; \
          1% low {:.1} fps, 0.1% low {:.1} fps (the rate of the 99th / 99.9th percentile frame time); frames of 50 ms \
          or more {over50}, of 100 ms or more {over100}; presented {:.1} pictures/s with frame generation's \

@@ -318,13 +318,13 @@ fn give(wanted: u64) {
         }
     };
     ACTIVE.store(active, Relaxed);
-    // Durkz-AMD: what AMD's swap chain reads at each present ([`give_to_swap_chain`]).
+    // Morelarpvnz-AMD: what AMD's swap chain reads at each present ([`give_to_swap_chain`]).
     let iface = if active { API.get().and_then(|a| a.as_ref().ok()).map_or(0, |a| a.iface) } else { 0 };
     FFX_CONTEXT.store(iface, Relaxed);
     GIVEN.store(wanted, Relaxed);
 }
 
-/// Durkz-AMD: the context AMD's frame generation swap chain is given
+/// Morelarpvnz-AMD: the context AMD's frame generation swap chain is given
 /// ([`give_to_swap_chain`]). Its first word is the driver's interface while
 /// the mode is on, else 0. The swap chain (`amd_fidelityfx_framegeneration_dx12`,
 /// FSR 4.0.2, read in its code) reads that word at every present and, when
@@ -350,12 +350,12 @@ const IID_FFX_ANTILAG2_DATA: GUID = GUID::from_u128(0x5083ae5b_8070_4fca_8ee5_35
 /// succeeded on the swap chain now presenting).
 static SWAP_CHAIN_SIGNALS: AtomicBool = AtomicBool::new(false);
 
-/// Durkz-AMD: the swap chain presenting is not AMD's (`crate::fsrfg_proxy::wrap`).
+/// Morelarpvnz-AMD: the swap chain presenting is not AMD's (`crate::fsrfg_proxy::wrap`).
 pub(crate) fn no_swap_chain_signals() {
     SWAP_CHAIN_SIGNALS.store(false, Relaxed);
 }
 
-/// Durkz-AMD: AMD's frame generation swap chain (`crate::fsrfg_proxy::wrap`)
+/// Morelarpvnz-AMD: AMD's frame generation swap chain (`crate::fsrfg_proxy::wrap`)
 /// is given our context, so that with Anti-Lag 2 on it tells the driver which
 /// picture is generated, as the SDK's integration does. Without it Anti-Lag 2
 /// with frame generation held 20-180 ms of a frame in reported lock-ups.
@@ -468,7 +468,7 @@ fn with_fg() -> bool {
     with_fg_for(switch, SWAP_CHAIN_SIGNALS.load(Relaxed))
 }
 
-/// Durkz-AMD: the switch where it is set; unset, on only where AMD's swap
+/// Morelarpvnz-AMD: the switch where it is set; unset, on only where AMD's swap
 /// chain signals the frame types ([`give_to_swap_chain`]), the case the
 /// SDK's integration covers.
 const fn with_fg_for(switch: Option<bool>, signals: bool) -> bool {
@@ -478,7 +478,7 @@ const fn with_fg_for(switch: Option<bool>, signals: bool) -> bool {
     }
 }
 
-/// Durkz-AMD: with frame generation and no frame limit of the user's, the
+/// Morelarpvnz-AMD: with frame generation and no frame limit of the user's, the
 /// base cap (`crate::fgcap`) as the driver's limit, so its wait does the
 /// holding and no second wait follows it.
 fn with_base_cap(wanted: u64, fg: bool, cap: Option<u32>) -> u64 {
@@ -521,7 +521,7 @@ pub fn tick_begin() {
         give(wanted);
     }
     let Some(api) = active() else {
-        // Durkz-AMD: with no driver wait here, the base cap under frame
+        // Morelarpvnz-AMD: with no driver wait here, the base cap under frame
         // generation (`crate::fgcap`; nothing without generation).
         crate::fgcap::tick();
         return;
@@ -587,7 +587,7 @@ pub(crate) fn line() {
 mod tests {
     use super::*;
 
-    /// Durkz-AMD: unset, Anti-Lag 2 stays on with frame generation only where
+    /// Morelarpvnz-AMD: unset, Anti-Lag 2 stays on with frame generation only where
     /// AMD's swap chain signals the frame types; the switch decides when set.
     #[test]
     fn with_fg_follows_the_swap_chain_unless_the_switch_says() {
@@ -597,7 +597,7 @@ mod tests {
         assert!(with_fg_for(Some(true), false));
     }
 
-    /// Durkz-AMD: the base cap becomes the driver's limit only with the mode
+    /// Morelarpvnz-AMD: the base cap becomes the driver's limit only with the mode
     /// on, frame generation running and no limit of the user's.
     #[test]
     fn the_base_cap_is_the_drivers_limit_only_in_its_case() {
@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(with_base_cap(NONE, true, Some(80)), NONE);
     }
 
-    /// Durkz-AMD: the context's first word is all the swap chain reads.
+    /// Morelarpvnz-AMD: the context's first word is all the swap chain reads.
     #[test]
     fn the_swap_chain_context_is_the_interface_word() {
         FFX_CONTEXT.store(0x1234, Relaxed);

@@ -1,6 +1,6 @@
 //! `BOGDY_FG_KEEP=<n>` (off): what the frames of ours past 2x were made from, and what came out, kept on
 //! disk as the title runs: `n` times, a frame of it while the camera goes fast, at least
-//! [`APART`] from each other, into `%LOCALAPPDATA%\DurkzAMD\fg-frames`. For looking at faults of generated
+//! [`APART`] from each other, into `%LOCALAPPDATA%\MorelarpvnzAMD\fg-frames`. For looking at faults of generated
 //! pictures that no picture of the screen shows. Nothing is kept once the folder holds `n`.
 
 use std::fmt::Write as _;
@@ -49,7 +49,7 @@ unsafe impl Send for Taken {}
 static STATE: Mutex<State> = Mutex::new(State::New(None));
 
 fn folder() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("DurkzAMD").join("fg-frames"))
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("MorelarpvnzAMD").join("fg-frames"))
 }
 
 fn asked() -> usize {

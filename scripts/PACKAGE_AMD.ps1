@@ -1,5 +1,5 @@
 [CmdletBinding()]
-# Durkz-AMD: makes the release ZIP that plays without the launcher ("extract and double-click"),
+# Morelarpvnz-AMD: makes the release ZIP that plays without the launcher ("extract and double-click"),
 # from a BUILD_AMD.ps1 artifact folder. Adds, checked against pinned SHA-256s, the runtime files:
 # D3D12\D3D12Core.dll (DirectX Agility SDK 1.620.2), the three fsr\ DLLs (AMD FidelityFX SDK 2.4.0),
 # the three xess\ DLLs (Intel XeSS SDK 3.0.2) and SDL3.dll, with their licences (packaging\licenses),
@@ -7,7 +7,7 @@
 # Ships no build or publish scripts and no debug layer. Writes <OutDirectory>\package\, the ZIP and
 # SHA256SUMS.txt. It builds nothing and publishes nothing.
 param(
-    # A BUILD_AMD.ps1 output folder: durkz-amd.exe, build-info.json, shader-replace\, shader-replace-amd\.
+    # A BUILD_AMD.ps1 output folder: morelarpvnz-amd.exe, build-info.json, shader-replace\, shader-replace-amd\.
     [Parameter(Mandatory)][string]$Artifact,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$')][string]$Version,
     # A folder holding D3D12\D3D12Core.dll and fsr\*.dll (e.g. backups\v2.0.0-runtime-dlls-1809); xess\*.dll
@@ -48,7 +48,7 @@ $playerScripts = 'PLAY_AMD.ps1', 'PREPARE_AMD.ps1', 'ENV_AMD.ps1', 'engine-switc
 $notShipped = 'd3d12SDKLayers.dll', 'd3dconfig.exe', 'publish-mirror.ps1', 'build-release.ps1', 'bogdy-setup.nsi', 'BUILD_AMD.ps1', 'PACKAGE_AMD.ps1', 'PACKAGE_RELEASE_AMD.ps1', 'check.ps1'
 function Assert-File([string]$Path) { if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing: $Path" } }
 
-$exe = Join-Path $Artifact 'durkz-amd.exe'
+$exe = Join-Path $Artifact 'morelarpvnz-amd.exe'
 $info = Join-Path $Artifact 'build-info.json'
 # The engine loads shader-replace-amd\ on AMD and shader-replace\ on other cards (shader_replace.rs folder()).
 $shaderSets = 'shader-replace', 'shader-replace-amd'
@@ -58,7 +58,7 @@ Assert-File $exe; Assert-File $info; Assert-File $Sdl3Dll; Assert-File $Sdl3Lice
 foreach ($set in $shaderSets) { if (!(Test-Path -LiteralPath (Join-Path $Artifact $set) -PathType Container)) { throw "Missing: $(Join-Path $Artifact $set)" } }
 if ([string]::IsNullOrWhiteSpace($RuntimeDlls)) { throw 'No -RuntimeDlls (or VICTORY_RUNTIME_DLLS) folder.' }
 $build = Get-Content -LiteralPath $info -Raw | ConvertFrom-Json
-if ($build.sha256 -ne (Get-Sha256 $exe)) { throw 'durkz-amd.exe does not match its build-info.json' }
+if ($build.sha256 -ne (Get-Sha256 $exe)) { throw 'morelarpvnz-amd.exe does not match its build-info.json' }
 if ($build.dirty) { Write-Warning 'The build was made from a tree with uncommitted changes.' }
 
 if ([string]::IsNullOrWhiteSpace($OutDirectory)) { $OutDirectory = Join-Path $root "build\package\v$Version" }
@@ -135,14 +135,14 @@ foreach ($m in [regex]::Matches($thirdParty, '[A-Za-z0-9.-]+-(?:LICENSE|license|
     if (!(Test-Path -LiteralPath (Join-Path $package "licenses\$($m.Value)"))) { throw "THIRD-PARTY.txt names licenses\$($m.Value), not in the package" }
 }
 Write-Output "FILES=$($files.Count)"
-$zipName = "durkz-amd-v$Version-windows-x64-$($build.cpuTarget).zip"
+$zipName = "morelarpvnz-amd-v$Version-windows-x64-$($build.cpuTarget).zip"
 $zip = Join-Path $OutDirectory $zipName
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($package, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
 $zipSha = Get-Sha256 $zip
-$exeSha = Get-Sha256 (Join-Path $package 'durkz-amd.exe')
-"$zipSha  $zipName`n$exeSha  durkz-amd.exe" | Set-Content -LiteralPath (Join-Path $OutDirectory 'SHA256SUMS.txt') -Encoding ascii
+$exeSha = Get-Sha256 (Join-Path $package 'morelarpvnz-amd.exe')
+"$zipSha  $zipName`n$exeSha  morelarpvnz-amd.exe" | Set-Content -LiteralPath (Join-Path $OutDirectory 'SHA256SUMS.txt') -Encoding ascii
 Write-Output "PACKAGE=$package"
 Write-Output "ZIP=$zip"
 Write-Output "SHA256=$zipSha"

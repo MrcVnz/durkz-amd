@@ -186,11 +186,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_FSR_FG_PROXY_HUDLESS",
     // V2.8 wave C (presentation, frame generation and memory only; no pipeline follows from them).
     "BOGDY_FG_ADAPT",
-    // Durkz-AMD: the base frame cap under frame generation (`crate::fgcap`).
+    // Morelarpvnz-AMD: the base frame cap under frame generation (`crate::fgcap`).
     "BOGDY_FG_BASE_CAP",
-    // Durkz-AMD: bogdy-submit-ahead's core of its own (`crate::cores`).
+    // Morelarpvnz-AMD: bogdy-submit-ahead's core of its own (`crate::cores`).
     "BOGDY_CORE_THREADS_SUBMIT",
-    // Durkz-AMD: a queue of their own for copies behind tile mappings (`crate::host`).
+    // Morelarpvnz-AMD: a queue of their own for copies behind tile mappings (`crate::host`).
     "BOGDY_TILED_COPY_QUEUE",
     "BOGDY_FG_ADAPT_MIN_BASE",
     "BOGDY_FG_ADAPT_HOLD_MS",

@@ -1,4 +1,4 @@
-//! Durkz-AMD's overlay theme: every colour and every metric the overlay's
+//! Morelarpvnz-AMD's overlay theme: every colour and every metric the overlay's
 //! panels are drawn with, in one place. Blue graphite ground, white and steel
 //! text, electric blue for the brand and the active item. Amber and red only
 //! ever mean a warning.
@@ -36,7 +36,7 @@ pub const TRACK: Rgb = [28, 36, 50];
 
 /// Electric blue, the brand's.
 pub const ACCENT: Rgb = [0x5C, 0xC8, 0xFF];
-/// The second accent, a deeper blue: `BY DURKZ` on the loading card.
+/// The second accent, a deeper blue: `BY MORELARPVNZ` on the loading card.
 pub const ACCENT_DEEP: Rgb = [0x5A, 0x9C, 0xFF];
 
 // --- Text -------------------------------------------------------------------

@@ -620,7 +620,7 @@ mod tests {
         let mut n = Names::default();
         let title = n.add_module(Module::new("title.exe", Kind::Title, 0x1_4000_0000, 0x100_0000));
         assert_eq!(title, 1);
-        n.add_module(Module::new("durkz-amd.exe", Kind::Ours, 0x7ff6_0000_0000, 0x100_0000));
+        n.add_module(Module::new("morelarpvnz-amd.exe", Kind::Ours, 0x7ff6_0000_0000, 0x100_0000));
         let mut ntdll = Module::new("ntdll.dll", Kind::Dll, 0x7ffa_0000_0000, 0x20_0000);
         ntdll.exports = vec![(0x9_0000, "NtWaitForSingleObject".to_owned()), (0x9_0100, "NtYieldExecution".to_owned())];
         ntdll.exports_read = true;
@@ -794,11 +794,11 @@ mod tests {
         assert!(text.contains("title:main") && text.contains("run   67% wait   33%"), "{text}");
         assert!(text.contains("title.exe+0x1000"), "{text}");
         assert!(text.contains("ntdll.dll!NtWaitForSingleObject"), "{text}");
-        assert!(text.contains("<- durkz-amd.exe+0x20 <- title.exe+0x1000"), "{text}");
+        assert!(text.contains("<- morelarpvnz-amd.exe+0x20 <- title.exe+0x1000"), "{text}");
         assert!(text.contains("75.0%  tid 10"), "{text}");
         // The biggest place comes first.
         let first = text.find("title.exe+0x1000").unwrap();
-        assert!(first < text.find("durkz-amd.exe+0x20").unwrap());
+        assert!(first < text.find("morelarpvnz-amd.exe+0x20").unwrap());
         // Every line past the first is indented.
         assert!(text.lines().skip(1).all(|l| l.starts_with("  ")), "{text}");
         assert!(text.lines().all(|l| l.len() < 200), "{text}");

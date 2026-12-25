@@ -4,7 +4,7 @@
 #
 # What is fetched (only when the file is missing or is not the pinned one - a right file already in the ZIP is never
 # downloaded - and only if the SHA-256 is the pinned one - the same pins as the launcher's providers.rs and
-# scripts\PACKAGE_AMD.ps1; nothing is installed system-wide, files go beside durkz-amd.exe):
+# scripts\PACKAGE_AMD.ps1; nothing is installed system-wide, files go beside morelarpvnz-amd.exe):
 #   fsr\amd_fidelityfx_*_dx12.dll   AMD FidelityFX SDK 2.4.0 signed binaries (release attachment deps-v1 of the project's repository, git.victorybogdy.com; GTAHub copy as a fallback)
 #   D3D12\D3D12Core.dll             Microsoft DirectX Agility SDK 1.620.2 (NuGet package, then the file)
 #   SDL3.dll                        SDL 3.4.22 official DLL (same release attachment deps-v1)
@@ -15,12 +15,12 @@
 # V2.7: a file that is there but is not the pinned one is no longer used as it is. It is fetched again and replaced
 # (the file it replaces is kept beside it as <name>.old); if that cannot be done the script stops with exit code 1.
 # VICTORY_DEPS_ALLOW_MISMATCH=1 (or -AllowMismatch) is for whoever uses another version on purpose: the file is kept and
-# used, a warning with both hashes is printed and a line is added to deps-mismatch.log beside durkz-amd.exe.
+# used, a warning with both hashes is printed and a line is added to deps-mismatch.log beside morelarpvnz-amd.exe.
 #
 # Exit code: 0 = everything needed is there; 1 = something required is still missing or wrong (message printed).
 # Switch off the downloads with -NoDownload or VICTORY_NO_AUTO_DEPS=1 (offline PCs): it then only reports.
 param(
-    # Folder of durkz-amd.exe (default: the parent of this script's folder).
+    # Folder of morelarpvnz-amd.exe (default: the parent of this script's folder).
     [string]$Root,
     [switch]$NoDownload,
     [ValidateSet('auto', 'es', 'en')][string]$Language = 'auto',
@@ -308,8 +308,8 @@ if (-not $FilesOnly) {
 }
 
 # 2) The program and its own files.
-if (-not (Test-Present (Join-Path $Root 'durkz-amd.exe'))) {
-    $problems.Add((T "No se encuentra durkz-amd.exe en $Root. Descomprime el ZIP completo." "durkz-amd.exe is not in $Root. Extract the whole ZIP."))
+if (-not (Test-Present (Join-Path $Root 'morelarpvnz-amd.exe'))) {
+    $problems.Add((T "No se encuentra morelarpvnz-amd.exe en $Root. Descomprime el ZIP completo." "morelarpvnz-amd.exe is not in $Root. Extract the whole ZIP."))
 }
 $fetchedAny = $false
 foreach ($dep in @($depTable | Where-Object { $_.Required })) {

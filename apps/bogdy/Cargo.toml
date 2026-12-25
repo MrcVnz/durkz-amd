@@ -10,7 +10,7 @@ publish.workspace = true
 # The start scripts look for the program under this name, so a plain `cargo build`
 # (a launcher that builds from the repository link) makes it too.
 [[bin]]
-name = "durkz-amd"
+name = "morelarpvnz-amd"
 path = "src/main.rs"
 
 [dependencies]
@@ -31,7 +31,7 @@ walkdir.workspace = true
 bogdy-tracy.workspace = true
 bogdy-ultrawide.workspace = true
 tracing.workspace = true
-# Durkz-AMD: the job that ends the start script with this process (viascript.rs).
+# Morelarpvnz-AMD: the job that ends the start script with this process (viascript.rs).
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
 
 [features]

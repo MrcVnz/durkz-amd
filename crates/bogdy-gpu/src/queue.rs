@@ -368,7 +368,7 @@ impl Ahead {
             (None, self.head)
         };
         if let Some(batch) = now {
-            // Durkz-AMD: split and sent group by group, as without submit ahead.
+            // Morelarpvnz-AMD: split and sent group by group, as without submit ahead.
             if let Err((taken, order)) =
                 crate::host::sendprep::execute_detached(host, batch, self.to)
             {
@@ -1130,7 +1130,7 @@ extern "system" fn present(
     bogdy_tracy::title_thread_name("title: presents");
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     let picture = Picture::of(planes, plane_parameters);
-    // Durkz-AMD: sent ahead (`crate::submitahead::present_ahead`), in the
+    // Morelarpvnz-AMD: sent ahead (`crate::submitahead::present_ahead`), in the
     // line behind the frame's submissions, while no frame generation runs
     // (its presents pace the title's thread).
     if crate::submitahead::present_ahead()

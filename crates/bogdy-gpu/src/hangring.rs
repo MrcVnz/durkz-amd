@@ -64,12 +64,12 @@ pub(crate) const HOLD_DEFAULT: u64 = 16;
 /// The most submissions the switch may ask for.
 const HOLD_MOST_SUBMISSIONS: u64 = 256;
 /// Entries past which the oldest go on V2.6's condition alone.
-/// Durkz-AMD: 16384 (4096 before): heavy streaming retires tens of
+/// Morelarpvnz-AMD: 16384 (4096 before): heavy streaming retires tens of
 /// thousands at once, and every entry forced out loses the hold's margin.
 pub(crate) const HOLD_MOST: usize = 16384;
 /// Estimated bytes of card memory held past which the oldest go on V2.6's
 /// condition alone, each object counted once ([`HoldQueue::push_keyed`]).
-/// Durkz-AMD: 512 MiB (128 before); memory pressure still lets all go.
+/// Morelarpvnz-AMD: 512 MiB (128 before); memory pressure still lets all go.
 pub(crate) const HOLD_MOST_BYTES: u64 = 512 << 20;
 /// The age, in microseconds, past which an entry goes on V2.6's condition
 /// alone: submissions can stop (a load, a pause) while objects are retired.
@@ -234,7 +234,7 @@ pub(crate) struct HoldStats {
 pub(crate) struct HoldQueue<T> {
     entries: VecDeque<Held<T>>,
     stats: HoldStats,
-    /// Durkz-AMD: entries held per object key and that object's bytes. The
+    /// Morelarpvnz-AMD: entries held per object key and that object's bytes. The
     /// same heap or buffer is retired once per reference, and counting each
     /// kept the bound passed for good (run 8: 49197 entries, 933253 MB
     /// estimated on a 16 GB card): nothing was ever let go as due, every

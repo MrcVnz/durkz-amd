@@ -297,7 +297,7 @@ pub(crate) struct Extra {
     pub from: Source,
     pub s: f32,
     pub t: f32,
-    /// Durkz-AMD: the slot that still has FSR's middle picture. With the title's older
+    /// Morelarpvnz-AMD: the slot that still has FSR's middle picture. With the title's older
     /// picture and the depths the picture is made between the title's two (`between` in
     /// [`SOURCE`]), this one a help; else warped from `from` alone.
     pub middle: Option<usize>,
@@ -1411,7 +1411,7 @@ float4 sampled(Texture2D<float4> tex, float2 q) { return tex.SampleLevel(lin, q 
     dst[id.xy] = c;
 }
 
-// Durkz-AMD: the newer frame's points put where they are at time t (after Mob-FGSR's depth-aware splatting, SIGGRAPH
+// Morelarpvnz-AMD: the newer frame's points put where they are at time t (after Mob-FGSR's depth-aware splatting, SIGGRAPH
 // 2024; our own code), on the motion vectors' grid: of the points that land on a cell the nearest stays, by its
 // distance at that time. A cell is 12 bits of that nearness (larger is nearer) and the way back to the point's texel;
 // 0: no point of the newer frame is there at t, so the older one has what is seen.

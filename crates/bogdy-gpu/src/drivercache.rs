@@ -1,4 +1,4 @@
-//! Trims cold mappings of the driver's shader cache (NVIDIA; Durkz-AMD: AMD too) from the Windows working set.
+//! Trims cold mappings of the driver's shader cache (NVIDIA; Morelarpvnz-AMD: AMD too) from the Windows working set.
 
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};

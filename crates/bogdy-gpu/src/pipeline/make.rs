@@ -1354,7 +1354,7 @@ fn tell_world_waits() {
     );
 }
 
-/// Durkz-AMD: which pipeline each worker is making, so that a title thread
+/// Morelarpvnz-AMD: which pipeline each worker is making, so that a title thread
 /// that has to wait for one raises the worker making it above the title's
 /// threads ([`raise_for`]). In play the workers run below normal
 /// ([`sync_worker_priority`]); a frame blocked on one of them then waited
@@ -1518,7 +1518,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     } else if p.made.get().is_none() {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
         let _waiter = DoneWaiter::enter();
-        // Durkz-AMD: a worker below the title's threads in play would keep
+        // Morelarpvnz-AMD: a worker below the title's threads in play would keep
         // this draw waiting while they run; raised while it makes this one.
         making::raise_for(p);
         let (lock, done) = &DONE;
@@ -3075,7 +3075,7 @@ fn progress_panel(made: u64, of: u64, hold: bool, pressure: Option<Pressure>) ->
         rows: vec![
             Row {
                 band: Band::Title,
-                spans: vec![span(0, "Durkz-AMD", Tone::Brand), span(COLUMNS - 8, "BY DURKZ", Tone::Second)],
+                spans: vec![span(0, "Morelarpvnz-AMD", Tone::Brand), span(COLUMNS - 14, "BY MORELARPVNZ", Tone::Second)],
             },
             plain(Vec::new()),
             plain(vec![

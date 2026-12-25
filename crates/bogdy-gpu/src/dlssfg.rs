@@ -1162,7 +1162,7 @@ struct OwnList {
 /// title lays over its picture, each with the format it is read in.
 struct Pictures {
     kept: ID3D12Resource,
-    /// Durkz-AMD: the title's picture before `kept`, for the engine's own frames
+    /// Morelarpvnz-AMD: the title's picture before `kept`, for the engine's own frames
     /// past 2x (`crate::fgmulti`); only with more than one generated.
     earlier: Option<ID3D12Resource>,
     generated: Vec<ID3D12Resource>,
@@ -1208,7 +1208,7 @@ struct Made {
 /// FSR's context, AMD's runtime's, and what it was made for.
 struct Feature {
     context: crate::fsrfg::Context,
-    /// Durkz-AMD: a second one for the two halves of 4x ([`crate::fgmulti::Frame::halves`]); None in it: refused.
+    /// Morelarpvnz-AMD: a second one for the two halves of 4x ([`crate::fgmulti::Frame::halves`]); None in it: refused.
     halves: OnceLock<Option<crate::fsrfg::Context>>,
     made_for: Made,
 }
@@ -1248,7 +1248,7 @@ enum Shown {
     Kept,
 }
 
-/// Durkz-AMD: a queue of its own that shows the pictures of the layer's own pacer
+/// Morelarpvnz-AMD: a queue of its own that shows the pictures of the layer's own pacer
 /// (`BOGDY_FG_SHOW_QUEUE`, on). On the title's graphics queue a picture due now waits
 /// behind the lists the title has sent: measured on an RX 9070 beside a 25 ms frame, pictures
 /// wanted every 8 ms were ready 0 to 50 ms apart; on a queue apart 6 to 9 ms.
@@ -2342,7 +2342,7 @@ pub(crate) fn present(
     // SAFETY: a plain query of a live swap chain.
     let hwnd = if own_fsr_on_amd { unsafe { p.swap_chain.GetHwnd() }.map_or(0, |h| h.0 as isize) } else { 0 };
     let adapt = if own_fsr_on_amd { crate::fgadapt::config(hwnd) } else { None };
-    // Durkz-AMD: the display's refresh for the base cap (`crate::fgcap`).
+    // Morelarpvnz-AMD: the display's refresh for the base cap (`crate::fgcap`).
     if own_fsr_on_amd {
         crate::fgcap::note_window(hwnd);
     }
@@ -2466,7 +2466,7 @@ pub(crate) fn present(
     // presents that still draw the last ones have been made.
     // (V2.7, measuring only: the wait timed apart, `HITCH_FG_WAIT`.)
     let waited = (amd_path && crate::framecsv::measuring()).then(Instant::now);
-    // Durkz-AMD: always timed for the run's closing line (`crate::frametimes`).
+    // Morelarpvnz-AMD: always timed for the run's closing line (`crate::frametimes`).
     let wait_began = amd_path.then(Instant::now);
     // (V2.7, `BOGDY_FSR_FG_PROXY_HUDLESS`: and the presents whose generation
     // reads our copy of the colour without the interface, before it is written.)
@@ -2519,7 +2519,7 @@ pub(crate) fn present(
     // generation reads the colour later, from its own thread, so it gets a copy
     // of ours that rests where a shader reads it (`proxy_copy`); never the ring's.
     let proxy_hudless = amd_path && crate::fsrfg_proxy::hudless_wanted();
-    // Durkz-AMD: and only at the window's size, which AMD's back buffer has:
+    // Morelarpvnz-AMD: and only at the window's size, which AMD's back buffer has:
     // FSR compares the two pixel by pixel.
     let hudless_fits = !amd_path || size == window;
     if proxy_hudless && !hudless_fits && hudless.is_some() {
@@ -2533,7 +2533,7 @@ pub(crate) fn present(
     } else {
         None
     };
-    // Durkz-AMD (`crate::hudless::Pre`): where the title composed its
+    // Morelarpvnz-AMD (`crate::hudless::Pre`): where the title composed its
     // interface into a texture of its own, the colour without it is composed
     // now, on a list of ours ahead of everything that reads it.
     let hudless = match (hudless, hudless_pre) {

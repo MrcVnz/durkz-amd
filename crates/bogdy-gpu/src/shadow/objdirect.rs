@@ -220,7 +220,7 @@ pub(crate) mod check {
     }
 }
 
-/// Durkz-AMD: a direct copy's buffer kept past its copy's drop. A copy
+/// Morelarpvnz-AMD: a direct copy's buffer kept past its copy's drop. A copy
 /// written in place is a committed buffer of its own, so a late GPU read of
 /// it (two runs: a DRED page fault in a freed "buffer object, uploaded"
 /// resource, after the copy's submissions and the retire hold) faults where
