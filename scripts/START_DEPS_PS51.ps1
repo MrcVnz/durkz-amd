@@ -5,7 +5,7 @@
 # path of pwsh.exe back so that the .cmd can start PLAY_AMD.ps1 / PREPARE_AMD.ps1 with it.
 #
 #   1. PowerShell 7: looked for in the usual places and in PATH; if it is not there, the same portable copy the
-#      launcher uses (PowerShell 7.7.1 x64, four release parts of the project's web) is downloaded, checked by SHA-256
+#      launcher uses (PowerShell 7.7.1 x64, Microsoft's own release ZIP) is downloaded, checked by SHA-256
 #      (the whole ZIP and pwsh.exe) and unpacked into %LOCALAPPDATA%\MorelarpvnzAMD\launcher (this fork's private folder:
 #      both share it). PATH and policy are not changed.
 #   2. Visual C++ Redistributable x64: its VERSION is read from system32 (minimum 14.44); when missing or older it is
@@ -30,10 +30,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
 $script:PortableName = 'PowerShell-7.7.1-win-x64'
-$script:PortableTag = 'launcher-v1.7.2'
-$script:ProjectWeb = 'https://git.victorybogdy.com/victory-bogdy/victory-bogdy'
-$script:PartSizes = @(41943040, 41943040, 41943040, 3160015)
-$script:ArchiveSha = 'd540e4f74293d43ae0b8d533d716af30297adf784bb547a46a739c906daf7207'
+$script:PortableUrl = 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip'
+# As Microsoft publishes it in that release's hashes.sha256.
+$script:ArchiveSha = '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48'
 $script:PwshExeSha = '1d95a10b09d3d2de2afbd95b2094a7de1c4c7196381b73c4a47cb3338109861d'
 $script:PortableFiles = @('pwsh.dll', 'hostfxr.dll', 'coreclr.dll', 'System.Management.Automation.dll', 'System.Private.CoreLib.dll', 'pwsh.runtimeconfig.json', 'pwsh.deps.json', 'LICENSE.txt', 'ThirdPartyNotices.txt')
 $script:VcUrl = 'https://aka.ms/vc14/vc_redist.x64.exe'
@@ -136,7 +135,7 @@ function Save-Download([string]$Url, [string]$Path) {
     Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path -TimeoutSec 600 | Out-Null
 }
 
-# Downloads the four release parts, joins them, checks the whole ZIP and pwsh.exe by SHA-256 and moves the copy into place.
+# Downloads the ZIP, checks it and pwsh.exe by SHA-256 and moves the copy into place.
 function Install-Portable {
     $root = Join-Path $env:LOCALAPPDATA 'MorelarpvnzAMD\launcher'
     $dir = Join-Path $root $script:PortableName
@@ -144,17 +143,7 @@ function Install-Portable {
     New-Item -ItemType Directory -Force -Path $work | Out-Null
     try {
         $zip = Join-Path $work 'portable.zip'
-        $out = [System.IO.File]::Create($zip)
-        try {
-            for ($i = 0; $i -lt $script:PartSizes.Count; $i++) {
-                $part = Join-Path $work ('part{0:D3}' -f ($i + 1))
-                Save-Download ('{0}/releases/download/{1}/{2}.zip.{3:D3}' -f $script:ProjectWeb, $script:PortableTag, $script:PortableName, ($i + 1)) $part
-                if ((Get-Item -LiteralPath $part).Length -ne $script:PartSizes[$i]) { throw ('part {0} has the wrong size' -f ($i + 1)) }
-                $in = [System.IO.File]::OpenRead($part)
-                try { $in.CopyTo($out) } finally { $in.Dispose() }
-                Remove-Item -LiteralPath $part -Force
-            }
-        } finally { $out.Dispose() }
+        Save-Download $script:PortableUrl $zip
         if ((Get-Sha256 $zip) -ne $script:ArchiveSha) { throw 'the PowerShell 7 archive is not the expected one (SHA-256): nothing was installed' }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $stage = Join-Path $work 'new'
@@ -279,9 +268,8 @@ function Invoke-SelfTest {
         # Candidates are all absolute paths.
         $bad = @(Get-PwshCandidates | Where-Object { -not [IO.Path]::IsPathRooted($_) })
         Check ($bad.Count -eq 0) 'every pwsh candidate is an absolute path'
-        # The pinned numbers match the launcher's (pwsh.rs).
         Check ($script:ArchiveSha.Length -eq 64 -and $script:PwshExeSha.Length -eq 64) 'pinned hashes are 64 hex digits'
-        Check ((($script:PartSizes | Measure-Object -Sum).Sum) -eq 128989135) 'the four parts add up to the archive size'
+        Check ($script:PortableUrl -like ('https://*/' + $script:PortableName + '.zip')) 'the archive address is https and of the pinned version'
         # Output file: UTF-8 without BOM, no newline.
         $o = Join-Path $tmp 'out.txt'; $script:PwshOut = $o; Write-PwshOut 'C:\x y\pwsh.exe'
         $bytes = [IO.File]::ReadAllBytes($o)

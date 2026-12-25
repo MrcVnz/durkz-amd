@@ -2,10 +2,9 @@
 # Owned optional helper: local Discord IPC only; no account credentials or raw replies logged.
 param(
     [int]$RuntimePid = 0,
-    [string]$ApplicationId = '1576336210010312704',
+    [string]$ApplicationId = '1586038313507233957',
     [string]$ImageKey = 'logo',
-    [string]$PlayUrl = 'https://git.victorybogdy.com/victory-bogdy/victory-bogdy',
-    [string]$DiscordUrl = 'https://discord.gg/Q2qbVBvW9c',
+    [string]$PlayUrl = 'https://github.com/MrcVnz/morelarpvnz-amd',
     [string]$PipePrefix = 'discord-ipc-',
     [ValidateRange(1,10)][int]$PipeCount = 10,
     [string]$StatusFile,
@@ -19,7 +18,6 @@ $script:RuntimePid=$RuntimePid
 $script:ApplicationId=$ApplicationId
 $script:ImageKey=$ImageKey
 $script:PlayUrl=$PlayUrl
-$script:DiscordUrl=$DiscordUrl
 $script:StopAfterSeconds=$StopAfterSeconds
 $script:ProbeOnly=$ProbeOnly
 $script:acknowledgedEver=$false
@@ -95,7 +93,7 @@ function New-PresenceActivity([bool]$Artwork, [bool]$Button = $true) {
     $activity = [ordered]@{
         type=0
         details='Morelarpvnz-AMD, unofficial runner'
-        state='Morelarpvnz-AMD V3.0'
+        state='Morelarpvnz-AMD V1.0'
         timestamps=@{start=$script:started}
         instance=$false
     }
@@ -104,7 +102,7 @@ function New-PresenceActivity([bool]$Artwork, [bool]$Button = $true) {
     }
     # Shown to others who look at the profile, not to the player.
     if ($Button) {
-        $activity.buttons=@(@{label='PLAY';url=$script:PlayUrl},@{label='DISCORD';url=$script:DiscordUrl})
+        $activity.buttons=@(@{label='PLAY';url=$script:PlayUrl})
     }
     return $activity
 }

@@ -33,13 +33,13 @@ mod shader_output;
 #[path = "../../crates/bogdy-gpu/src/branding.rs"]
 mod branding;
 
-// VIctory Bogdy: the VI icon as the program's resource 1.
+// The Morelarpvnz icon as the program's resource 1.
 fn icon_resource() {
     use std::path::PathBuf;
     println!("cargo:rerun-if-changed=../../crates/bogdy-gpu/src/branding.rs");
-    println!("cargo:rerun-if-changed=../../crates/bogdy-gpu/assets/bogdy-vi.ico");
+    println!("cargo:rerun-if-changed=../../crates/bogdy-gpu/assets/morelarpvnz.ico");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    let icon = out.join("bogdy-vi.ico");
+    let icon = out.join("morelarpvnz.ico");
     std::fs::write(&icon, branding::icon_file()).expect("write original project icon");
     let script = out.join("bogdy-icon.rc");
     std::fs::write(

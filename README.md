@@ -1,3 +1,5 @@
+<img src="docs/logo.png" alt="Morelarpvnz-AMD logo" width="96">
+
 # Morelarpvnz-AMD
 
 Morelarpvnz-AMD is an unofficial compatibility layer that runs the Xbox Series version of GTA 6 (GTA VI) on Windows PCs with AMD Radeon graphics cards. It is written in Rust on Direct3D 12 and is a fork of [VIctory Bogdy](https://git.victorybogdy.com/victory-bogdy/victory-bogdy) V3.1.
@@ -37,7 +39,7 @@ Version 1.0. Changes are in [CHANGELOG.md](CHANGELOG.md).
 - **Fewer stalls**: upload memory comes in 32 MiB heaps made ahead of time, and a frame no longer waits for one to be made.
 - **Lower RAM use**: cold parts of AMD's shader cache are taken out of the working set. This matters on PCs with 16 GB.
 - **Ray tracing safety**: hits are guarded and structures in use stay mapped, against GPU hangs.
-- **First start**: missing runtime libraries are fetched and checked by SHA-256.
+- **First start**: missing runtime libraries and PowerShell 7 are fetched from their makers and checked by SHA-256.
 - **Its own place**: separate cache, settings, saves and logs under `%LOCALAPPDATA%\MorelarpvnzAMD`, and its own look in the F9 and F10 panels.
 
 The start scripts refuse to build or prepare while either Morelarpvnz-AMD or VIctory Bogdy is running, because both target the same game process. This fork does not replace or change the install of another runner.

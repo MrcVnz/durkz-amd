@@ -1,5 +1,5 @@
 [CmdletBinding()]
-# Morelarpvnz-AMD V3.0: starts morelarpvnz-amd.exe (the isolated engine build) for the
+# Morelarpvnz-AMD V1.0: starts morelarpvnz-amd.exe (the isolated engine build) for the
 # AMD launcher and by hand. It takes the launcher's arguments of the earlier betas; those that belonged
 # to the old engine are accepted and have no effect here (the F10 menu in the game holds the picture
 # options now, in its own settings file beside the saves).

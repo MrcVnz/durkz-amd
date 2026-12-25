@@ -10,10 +10,10 @@ pub fn window_title_wide() -> &'static [u16] {
     WORDS.get_or_init(|| WINDOW_TITLE.encode_utf16().chain([0]).collect())
 }
 
-/// The BOGDY VI logo (project artwork, multi-size ICO: 16 to 256 px, PNG
+/// The Morelarpvnz logo (project artwork, multi-size ICO: 16 to 256 px, PNG
 /// frames) used as the program's icon resource.
 pub fn icon_file() -> Vec<u8> {
-    include_bytes!("../assets/bogdy-vi.ico").to_vec()
+    include_bytes!("../assets/morelarpvnz.ico").to_vec()
 }
 
 #[cfg(test)]

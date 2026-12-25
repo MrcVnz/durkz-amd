@@ -32,10 +32,12 @@ Everything since the fork. Tested on one PC: RX 9070, Ryzen 7 5700X, 16 GB of RA
 
 - F9 and F10 redrawn from zero. Portuguese added; English is the default language.
 - The F10 menu is drawn off the present thread.
+- A logo and program icon of its own, and a Discord status of its own that links to this project.
 
 ### Setup
 
-- The first start fetches missing runtime libraries and PowerShell 7, checked by SHA-256.
+- The first start fetches missing runtime libraries and PowerShell 7 from AMD, Microsoft and SDL themselves, checked by
+  SHA-256. It uses no server of another runner.
 - Cache, settings, saves and logs in a folder of their own, `%LOCALAPPDATA%\MorelarpvnzAMD`.
 
 ### Known

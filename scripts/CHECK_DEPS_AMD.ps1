@@ -5,9 +5,9 @@
 # What is fetched (only when the file is missing or is not the pinned one - a right file already in the ZIP is never
 # downloaded - and only if the SHA-256 is the pinned one - the same pins as the launcher's providers.rs and
 # scripts\PACKAGE_AMD.ps1; nothing is installed system-wide, files go beside morelarpvnz-amd.exe):
-#   fsr\amd_fidelityfx_*_dx12.dll   AMD FidelityFX SDK 2.4.0 signed binaries (release attachment deps-v1 of the project's repository, git.victorybogdy.com; GTAHub copy as a fallback)
+#   fsr\amd_fidelityfx_*_dx12.dll   AMD FidelityFX SDK 2.4.0 signed binaries (AMD's own repository, tag v2.4.0)
 #   D3D12\D3D12Core.dll             Microsoft DirectX Agility SDK 1.620.2 (NuGet package, then the file)
-#   SDL3.dll                        SDL 3.4.22 official DLL (same release attachment deps-v1)
+#   SDL3.dll                        SDL 3.4.22 official DLL (SDL's own release ZIP, then the file)
 # What is only reported (needs the player: admin rights / their own choice): Visual C++ Redistributable
 # x64, Windows older than 10 2004 (build 19041), a GPU that is not AMD Radeon / NVIDIA, game folder.
 # NVIDIA DLSS files are never fetched here (the launcher downloads them from NVIDIA).
@@ -40,25 +40,18 @@ Set-StrictMode -Version Latest
 # The dependency table: every URL and every SHA-256 this script uses is here and nowhere else.
 # Pinned (checked 2026-12-11; identical to the launcher's providers.rs and PACKAGE_AMD.ps1).
 # ---------------------------------------------------------------------------------------------------------------------
-# Source 'release': the unmodified file, attached with a stable name (Name) to the release deps-v1. The project's own
-# site first, the historical GTAHub copy (same files, same pins) as a fallback.
-$depMirrors = @(
-    'https://git.victorybogdy.com/victory-bogdy/victory-bogdy/releases/download/deps-v1',
-    'https://git.gtahub.st/ByBogdy/victory-bogdy/releases/download/deps-v1'
-)
+# Every file comes from its maker, at an address of a fixed version.
+# Source 'file': the file itself is at Url.
 # Source 'package': the file is the entry Entry of the ZIP at Url (PackageSha256 pins the whole ZIP).
 # Source 'none': never fetched here (Required = $false: only said, never an error).
 $depTable = @(
-    # Microsoft DirectX Agility SDK 1.620.2. It is the only file taken from a host that is not the project's. To serve it
-    # from the project's release instead: attach the unmodified D3D12Core.dll (same SHA-256) to the release deps-v1 of
-    # both sites as 'D3D12Core.dll', then replace the next line with the commented one below it (nothing else changes).
+    # Microsoft DirectX Agility SDK 1.620.2.
     [pscustomobject]@{ Rel = 'D3D12\D3D12Core.dll'; Sha256 = '70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0'; Required = $true; Source = 'package'; Url = 'https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.620.2'; PackageSha256 = '70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc'; Entry = 'build/native/bin/x64/D3D12Core.dll' }
-    # [pscustomobject]@{ Rel = 'D3D12\D3D12Core.dll'; Sha256 = '70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0'; Required = $true; Source = 'release'; Name = 'D3D12Core.dll' }
     # AMD FidelityFX SDK 2.4.0 (signed binaries) and SDL 3.4.22.
-    [pscustomobject]@{ Rel = 'fsr\amd_fidelityfx_loader_dx12.dll'; Sha256 = 'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'; Required = $true; Source = 'release'; Name = 'amd_fidelityfx_loader_dx12.dll' }
-    [pscustomobject]@{ Rel = 'fsr\amd_fidelityfx_upscaler_dx12.dll'; Sha256 = 'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'; Required = $true; Source = 'release'; Name = 'amd_fidelityfx_upscaler_dx12.dll' }
-    [pscustomobject]@{ Rel = 'fsr\amd_fidelityfx_framegeneration_dx12.dll'; Sha256 = 'e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6'; Required = $true; Source = 'release'; Name = 'amd_fidelityfx_framegeneration_dx12.dll' }
-    [pscustomobject]@{ Rel = 'SDL3.dll'; Sha256 = '6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1'; Required = $true; Source = 'release'; Name = 'SDL3.dll' }
+    [pscustomobject]@{ Rel = 'fsr\amd_fidelityfx_loader_dx12.dll'; Sha256 = 'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'; Required = $true; Source = 'file'; Url = 'https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll' }
+    [pscustomobject]@{ Rel = 'fsr\amd_fidelityfx_upscaler_dx12.dll'; Sha256 = 'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'; Required = $true; Source = 'file'; Url = 'https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll' }
+    [pscustomobject]@{ Rel = 'fsr\amd_fidelityfx_framegeneration_dx12.dll'; Sha256 = 'e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6'; Required = $true; Source = 'file'; Url = 'https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll' }
+    [pscustomobject]@{ Rel = 'SDL3.dll'; Sha256 = '6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1'; Required = $true; Source = 'package'; Url = 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip'; PackageSha256 = '274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417'; Entry = 'SDL3.dll' }
     # Intel XeSS (libxess 2.0.2.68, libxess_fg 1.3.1.78, libxell 1.3.2.10). Only needed when XeSS is chosen (AMD cards use
     # FSR by default): never fetched here (the launcher takes them from Intel's archive) and never an error.
     [pscustomobject]@{ Rel = 'xess\libxess.dll'; Sha256 = '251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7'; Required = $false; Source = 'none' }
@@ -123,16 +116,10 @@ function Get-ZipEntryBytes([byte[]]$Zip, [string]$Entry) {
 }
 
 # The bytes of a table entry from where the table says (the only function that goes to the network). They are verified
-# against the pin here (the whole attachment, or the whole package) and again in Save-Verified before they are written.
+# against the pin here (the file, or the whole package) and again in Save-Verified before they are written.
 function Get-DepBytes([object]$Dep) {
     switch ($Dep.Source) {
-        'release' {
-            $last = $null
-            foreach ($b in $depMirrors) {
-                try { return , (Get-Bytes "$b/$($Dep.Name)" $Dep.Sha256) } catch { $last = $_ }
-            }
-            throw $last
-        }
+        'file' { return , (Get-Bytes $Dep.Url $Dep.Sha256) }
         'package' { return , (Get-ZipEntryBytes (Get-Bytes $Dep.Url $Dep.PackageSha256) $Dep.Entry) }
         default { throw "$($Dep.Rel) is not fetched by this script" }
     }
@@ -277,9 +264,9 @@ function Invoke-DepSelfTest {
         # The table itself.
         & $check 'table: every pin is a lowercase SHA-256' (@($depTable | Where-Object { $_.Sha256 -cnotmatch '^[0-9a-f]{64}$' }).Count -eq 0)
         & $check 'table: no file is listed twice' (@($depTable.Rel | Sort-Object -Unique).Count -eq $depTable.Count)
-        $urls = @($depMirrors) + @($depTable | Where-Object { $_.Source -eq 'package' } | ForEach-Object Url)
+        $urls = @($depTable | Where-Object { $_.Source -in 'file', 'package' } | ForEach-Object Url)
         & $check 'table: every URL is https' (@($urls | Where-Object { $_ -notlike 'https://*' }).Count -eq 0)
-        & $check 'table: every required file can be fetched, and a package has its own pin' (@($depTable | Where-Object { ($_.Required -and $_.Source -notin 'release', 'package') -or ($_.Source -eq 'package' -and $_.PackageSha256 -cnotmatch '^[0-9a-f]{64}$') -or ($_.Source -eq 'release' -and -not $_.Name) }).Count -eq 0)
+        & $check 'table: every required file can be fetched, and a package has its own pin' (@($depTable | Where-Object { ($_.Required -and $_.Source -notin 'file', 'package') -or ($_.Source -eq 'package' -and $_.PackageSha256 -cnotmatch '^[0-9a-f]{64}$') }).Count -eq 0)
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     Write-Host "self-test: $($failures.Count) failed"
     return $failures.Count

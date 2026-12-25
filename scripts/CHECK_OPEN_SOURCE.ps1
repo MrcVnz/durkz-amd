@@ -3,7 +3,7 @@
 #   1. personal paths (C:\Users\..., /home/<name>/, the maker's game folder) and personal emails in our own files;
 #   2. secrets (private keys, tokens, credentials);
 #   3. binaries and files over the size limit that should not be in Git;
-#   4. references to GitHub in our own files (the project points to git.victorybogdy.com);
+#   4. references to GitHub in our own files, but for the downloads from their makers and this project's own address;
 #   5. the required files (LICENSE, README.md, CONTRIBUTING.md, NOTICE.md, THIRD_PARTY_NOTICES.txt).
 # Vendored third-party code (third-party\, crates\bogdy-gpu\d3d12ma\) keeps its own authors, emails and links.
 # -History also lists the author and committer emails of the commits (a warning, not a failure: rewriting history is
@@ -46,8 +46,8 @@ foreach ($f in $ownText) {
         if ($gamePathRx.IsMatch($line) -and $f -notmatch '^(CHANGELOG\.md|docs/)') { $problems.Add("maker's game folder  ${f}:$n") }
         foreach ($m in $emailRx.Matches($line)) { if ($m.Value -notmatch $okEmail) { $problems.Add("email  ${f}:$n  $($m.Value)") } }
         if ($secretRx.IsMatch($line)) { $problems.Add("possible secret  ${f}:$n") }
-        # CHECK_*_CONTRACT scripts and this one name GitHub only to forbid it.
-        if ($githubRx.IsMatch($line) -and $f -notmatch '^(scripts/CHECK_.*\.ps1|NOTICE\.md)$') { $problems.Add("GitHub reference  ${f}:$n") }
+        # CHECK_*_CONTRACT scripts and this one name GitHub only to forbid it; the other two hold the addresses said above.
+        if ($githubRx.IsMatch($line) -and $f -notmatch '^(scripts/(CHECK_.*|START_DEPS_PS51)\.ps1|crates/bogdy-hle/src/discord_presence\.ps1|NOTICE\.md)$') { $problems.Add("GitHub reference  ${f}:$n") }
     }
 }
 
