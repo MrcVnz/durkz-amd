@@ -66,6 +66,7 @@ const V30_ROWS: &[&str] = &[
 const V30_CHOICES: &[&str] = &[
     "Choice { text: \"high quality\", value: 0.72 }, ",
     ", Choice { text: \"bogdy\", value: 4.0 }",
+    ", Choice { text: \"pt-BR\", value: 3.0 }",
 ];
 
 fn without_v30_choices(line: &str) -> String {
@@ -116,6 +117,8 @@ const REWORDED_ABOUT: &[(&str, &str)] = &[
     ("frame_generator", "809aa6e3"),
     // Says the runner's own name, not one that sounds like an edition of the game.
     ("discord_presence", "after 725e586b"),
+    // The overlay speaks Portuguese too.
+    ("language", "after c37847d0"),
 ];
 
 /// `line` with its `about` text replaced by a marker when its key is in [`REWORDED_ABOUT`].
@@ -123,6 +126,8 @@ fn mask_reworded(line: &str) -> String {
     let reworded = REWORDED_ABOUT
         .iter()
         .any(|(key, _)| line.starts_with(&format!("setting Setting {{ key: \"{key}\",")));
+    // (The language is English until one is picked, no longer the system's.)
+    let line = &line.replace("| layer default system |", "| layer default en |");
     if reworded {
         if let Some(start) = line.find("about: \"") {
             let from = start + "about: \"".len();

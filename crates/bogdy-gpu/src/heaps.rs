@@ -155,8 +155,8 @@ fn selected_heap_size(kind: Kind, automatic: impl FnOnce() -> u64, card: Option<
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
         Kind::Zeroed => ZEROED_HEAP,
         Kind::Card => card.unwrap_or_else(automatic),
-        Kind::Upload => UPLOAD_HEAP,
-        Kind::ReadBack | Kind::Shared => automatic(),
+        // (All of the PC's memory, for some tens of megabytes in use: of 128 MiB, their spares alone were 512 MB.)
+        Kind::Upload | Kind::ReadBack | Kind::Shared => UPLOAD_HEAP,
     }
 }
 
@@ -410,9 +410,14 @@ const UPLOAD_LIMIT: usize = 32;
 const UPLOAD_KEEP: usize = 4;
 /// Upload heaps' worth of room below which the next heap is made ahead.
 const UPLOAD_AHEAD: u64 = 3;
-/// Long enough to outlast the pause between two bursts: at 10 s a drive through the city let a heap go and made it
-/// again every 10 to 20 s, 70 to 100 ms each time while the frame waited. Memory pressure still frees them at once.
-const UPLOAD_IDLE_MS: u64 = 120_000;
+/// How long an empty one stays past those kept, and with the PC short of memory ([`LOW_RAM`]). It was two minutes when a
+/// heap was 128 MiB and a frame waited for it: a burst of streaming left up to 1 GiB of the PC's memory empty. They are
+/// a quarter of that now, and made ahead or gone without.
+const UPLOAD_IDLE_MS: u64 = 20_000;
+const UPLOAD_IDLE_LOW_MS: u64 = 4_000;
+const LOW_RAM: u64 = 3 << 30;
+/// Empty heaps let go at one tick.
+const UPLOAD_TRIM: usize = 4;
 static PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn needs_room(pool: &Pool) -> bool {
@@ -611,12 +616,12 @@ fn budget_event_switch(value: Option<&str>) -> bool {
 
 /// Whether an empty upload heap goes: under memory pressure, or when more than
 /// `keep` stay empty ([`UPLOAD_KEEP`], or the premade ones: [`UPLOAD_FLOOR`]) and this one
-/// has been for [`UPLOAD_IDLE_MS`].
-fn trim_upload(empty: usize, keep: usize, since: Option<u64>, now: u64, pressure: bool) -> bool {
-    pressure || (empty > keep.max(UPLOAD_KEEP) && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
+/// has been for `idle` ([`UPLOAD_IDLE_MS`]).
+fn trim_upload(empty: usize, keep: usize, since: Option<u64>, now: u64, idle: u64, pressure: bool) -> bool {
+    pressure || (empty > keep.max(UPLOAD_KEEP) && since.is_some_and(|t| now.saturating_sub(t) >= idle))
 }
 
-/// Trim one cold spare per tick, or all empty uploads under memory pressure.
+/// Trim a few cold spares per tick, or all empty uploads under memory pressure.
 /// Freeing a heap can enter the driver, so release after unlocking the table.
 pub(crate) fn second() {
     premake_start();
@@ -634,6 +639,8 @@ pub(crate) fn second() {
         return;
     }
     let now = crate::host::now_ms();
+    let short = crate::host::available_physical_ram().is_some_and(|free| free < LOW_RAM);
+    let idle = if short { UPLOAD_IDLE_LOW_MS } else { UPLOAD_IDLE_MS };
     let mut retired = Vec::new();
     {
         let mut pools = pools();
@@ -641,9 +648,9 @@ pub(crate) fn second() {
         let empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
         let keep = UPLOAD_FLOOR.load(Ordering::Relaxed);
         for slot in &mut pool.heaps {
-            if slot.as_ref().is_some_and(|h| h.empty() && trim_upload(empty, keep, h.empty_since, now, pressure)) {
+            if slot.as_ref().is_some_and(|h| h.empty() && trim_upload(empty - retired.len(), keep, h.empty_since, now, idle, pressure)) {
                 retired.extend(slot.take());
-                if !pressure {
+                if !pressure && retired.len() == UPLOAD_TRIM {
                     break;
                 }
             }
@@ -1465,22 +1472,22 @@ mod tests {
 
     #[test]
     fn upload_bursts_hold_spares_only_while_useful() {
-        assert!(!trim_upload(UPLOAD_KEEP + 1, 0, Some(20), UPLOAD_IDLE_MS + 19, false));
-        assert!(trim_upload(UPLOAD_KEEP + 1, 0, Some(20), UPLOAD_IDLE_MS + 20, false));
-        assert!(!trim_upload(UPLOAD_KEEP, 0, Some(20), UPLOAD_IDLE_MS + 20, false));
-        assert!(trim_upload(1, 0, Some(20), 20, true));
+        assert!(!trim_upload(UPLOAD_KEEP + 1, 0, Some(20), UPLOAD_IDLE_MS + 19, UPLOAD_IDLE_MS, false));
+        assert!(trim_upload(UPLOAD_KEEP + 1, 0, Some(20), UPLOAD_IDLE_MS + 20, UPLOAD_IDLE_MS, false));
+        assert!(!trim_upload(UPLOAD_KEEP, 0, Some(20), UPLOAD_IDLE_MS + 20, UPLOAD_IDLE_MS, false));
+        assert!(trim_upload(1, 0, Some(20), 20, UPLOAD_IDLE_MS, true));
     }
 
     #[test]
     fn premade_upload_heaps_are_kept_from_the_idle_trim_but_not_from_pressure() {
         let late = UPLOAD_IDLE_MS + 20;
         // Fewer premade than are kept anyway (or none): those.
-        assert!(trim_upload(UPLOAD_KEEP + 1, 2, Some(20), late, false));
+        assert!(trim_upload(UPLOAD_KEEP + 1, 2, Some(20), late, UPLOAD_IDLE_MS, false));
         // More premade: so many empty heaps stay, the next goes.
-        assert!(!trim_upload(UPLOAD_KEEP + 2, UPLOAD_KEEP + 2, Some(20), late, false));
-        assert!(trim_upload(UPLOAD_KEEP + 3, UPLOAD_KEEP + 2, Some(20), late, false));
+        assert!(!trim_upload(UPLOAD_KEEP + 2, UPLOAD_KEEP + 2, Some(20), late, UPLOAD_IDLE_MS, false));
+        assert!(trim_upload(UPLOAD_KEEP + 3, UPLOAD_KEEP + 2, Some(20), late, UPLOAD_IDLE_MS, false));
         // Memory pressure still releases them all.
-        assert!(trim_upload(4, 4, Some(20), 20, true));
+        assert!(trim_upload(4, 4, Some(20), 20, UPLOAD_IDLE_MS, true));
     }
 
     #[test]
@@ -1540,19 +1547,16 @@ mod tests {
 
     #[test]
     fn buffer_heap_override_preserves_placement_and_other_pools() {
-        for automatic in [heap_size_for(0), heap_size_for(6 << 30), heap_size_for(12 << 30)] {
-            for (raw, mb) in [(" 32 ", 32), ("64", 64), ("128", 128)] {
-                let card = card_heap_override(raw);
-                assert_eq!(card, Some(mb << 20));
-                let size = selected_heap_size(Kind::Card, || panic!("no adapter query needed"), card);
-                assert_eq!(size, mb << 20);
-                assert!(size >= MOST && size.is_multiple_of(STEP));
-                assert_eq!(selected_heap_size(Kind::CardTilesFixed, || unreachable!(), card), FIXED_TILE_HEAP);
-                for kind in [Kind::ReadBack, Kind::Shared] {
-                    assert_eq!(selected_heap_size(kind, || automatic, card), automatic);
-                }
-                // (Uploads have a size of their own, on every card.)
-                assert_eq!(selected_heap_size(Kind::Upload, || unreachable!(), card), UPLOAD_HEAP);
+        for (raw, mb) in [(" 32 ", 32), ("64", 64), ("128", 128)] {
+            let card = card_heap_override(raw);
+            assert_eq!(card, Some(mb << 20));
+            let size = selected_heap_size(Kind::Card, || panic!("no adapter query needed"), card);
+            assert_eq!(size, mb << 20);
+            assert!(size >= MOST && size.is_multiple_of(STEP));
+            assert_eq!(selected_heap_size(Kind::CardTilesFixed, || unreachable!(), card), FIXED_TILE_HEAP);
+            // (The PC's memory has a size of its own, on every card.)
+            for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+                assert_eq!(selected_heap_size(kind, || unreachable!(), card), UPLOAD_HEAP);
             }
         }
         assert_eq!(card_heap_override("32"), Some(MOST));

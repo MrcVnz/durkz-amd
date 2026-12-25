@@ -302,7 +302,7 @@ pub(super) struct Menu {
     note: Option<String>,
     mouse: mouse::Mouse,
     /// How many categories and rows the panel shows (the mouse's targets).
-    shown: (usize, usize),
+    shown: view::Shape,
 }
 
 /// The options of category `page`, by index into the state's, in the menu's
@@ -1037,7 +1037,11 @@ fn words(text: &str) -> String {
         "performance" => tr("menu.value.performance", "Performance").to_owned(),
         "ultra performance" => tr("menu.value.ultra_performance", "Ultra Performance").to_owned(),
         _ => match text.strip_prefix("default") {
-            Some(rest) => format!("{}{rest}", tr("menu.value.default", "default")),
+            Some(rest) => {
+                const EITHER: &str = "DLSS where the card has it, else FSR";
+                let rest = rest.replace(EITHER, tr("menu.default.dlss_or_fsr", EITHER));
+                format!("{}{rest}", tr("menu.value.default", "default"))
+            }
             None => text.to_owned(),
         },
     }
@@ -1234,7 +1238,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
 
 /// The side bar, header and hints: what every category shows.
 fn frame(s: &State, page: usize, total: usize) -> View {
-    let (name_key, name, about_key, about_text) = CATEGORIES[page];
+    let (_, _, about_key, about_text) = CATEGORIES[page];
     let console = if bogdy_gpu::console::current() == bogdy_gpu::console::Console::SeriesS { "S" } else { "X" };
     let run = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()).size;
     let mut chain = Vec::new();
@@ -1257,7 +1261,6 @@ fn frame(s: &State, page: usize, total: usize) -> View {
             .into_iter()
             .map(|p| (tr(CATEGORIES[p].0, CATEGORIES[p].1), p == page))
             .collect(),
-        title: tr(name_key, name),
         about_title: tr(about_key, about_text),
         total: total_rows,
         selected: s.menu.cursor[page].min(total.saturating_sub(1)),
@@ -1321,8 +1324,7 @@ fn controls_view(s: &State) -> View {
         });
     }
     if let Some(&item) = list.get(at) {
-        let (label, _, _, about) = control_row_view(item);
-        view.name = label.to_owned();
+        let (_, _, _, about) = control_row_view(item);
         view.about = about.to_owned();
     }
     view.effect = if s.menu.rebind.is_some() {
@@ -1370,7 +1372,6 @@ fn settings_view(s: &State) -> View {
     }
     let Some(&o) = list.get(at) else { return view };
     let opt = &s.opts[o];
-    view.name = label(opt.def).to_owned();
     view.about = about(opt.def).to_owned();
     let to = s.menu.edit.map_or(opt.wanted, pick);
     view.effect = match (&opt.env, lock_var(opt)) {
@@ -1398,10 +1399,11 @@ fn show(s: &mut State) {
 /// The menu as it stands, drawn.
 fn panel(s: &mut State) -> Scene {
     let page = s.menu.page;
-    // The list scrolls to the cursor, however it moved.
-    let at = s.menu.cursor[page];
+    // The list scrolls to the cursor, however it moved, and stays full.
+    let rows = if page == CONTROLS_PAGE { control_rows().len() } else { on_page(s, page).len() };
+    let at = s.menu.cursor[page].min(rows.saturating_sub(1));
     let top = &mut s.menu.top[page];
-    *top = (*top).clamp((at + 1).saturating_sub(VISIBLE), at);
+    *top = (*top).clamp((at + 1).saturating_sub(VISIBLE), at).min(rows.saturating_sub(VISIBLE));
     let previous = s.menu.slider.take();
     let view = if page == CONTROLS_PAGE {
         controls_view(s)
@@ -1424,7 +1426,7 @@ fn panel(s: &mut State) -> Scene {
         }
         settings_view(s)
     };
-    s.menu.shown = (view.categories.len(), view.rows.len());
+    s.menu.shown = view::shape(&view);
     view::draw(&view)
 }
 
@@ -1882,7 +1884,7 @@ mod tests {
         use crate::settings::load;
         const CHILD: &str = "BOGDY_TEST_MENU_SNAPSHOT";
         let Some(language) = std::env::var_os(CHILD) else {
-            for language in ["en", "es", "fr"] {
+            for language in ["en", "es", "fr", "pt-BR"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                     .env(CHILD, language)
@@ -1919,7 +1921,7 @@ mod tests {
                 act_on(s, RIGHT);
             }
             let scene = panel(s);
-            assert_eq!(s.menu.shown.1, VISIBLE.min(if page == CONTROLS_PAGE { control_rows().len() } else { on_page(s, page).len() }));
+            assert_eq!(s.menu.shown.rows, VISIBLE.min(if page == CONTROLS_PAGE { control_rows().len() } else { on_page(s, page).len() }));
             assert!(scene.texts().contains("MORELARPVNZ"), "{}", scene.texts());
             if let Ok(dir) = std::env::var("BOGDY_UI_SNAPSHOT") {
                 let file = std::path::Path::new(&dir).join(format!("f10-{name}-{language}.png"));
@@ -1954,7 +1956,7 @@ mod tests {
         };
         panel(&mut s);
         // The first row's "next" arrow.
-        let next = [1060.0, view::row_middle(0)];
+        let next = [1400.0, view::row_middle(0, 0)];
         // A button already down when the menu opened clicks nothing.
         mouse::step(&mut s, next, [true, false], 0);
         mouse::step(&mut s, next, [false, false], 0);

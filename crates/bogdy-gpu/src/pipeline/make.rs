@@ -3022,7 +3022,7 @@ fn progress() {
 /// A count with thousands grouped (`12.340` in Spanish, `12,340` in English).
 fn grouped(n: u64) -> String {
     let sep = match bogdy_core::i18n::language() {
-        "es" => '.',
+        "es" | "pt-BR" => '.',
         "fr" => ' ',
         _ => ',',
     };

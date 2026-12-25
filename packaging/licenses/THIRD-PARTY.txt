@@ -21,6 +21,9 @@ Intel XeSS SDK 3.0.2 - xess\libxess.dll, xess\libxess_fg.dll, xess\libxell.dll
 SDL 3 - SDL3.dll (zlib licence)
   Licence: SDL3-LICENSE.txt (also beside SDL3.dll).
 
+Barlow and Barlow Condensed (fonts of the F9 and F10 panels, inside morelarpvnz-amd.exe, unmodified)
+  Licence: Barlow-OFL.txt (SIL Open Font License 1.1).
+
 Microsoft Visual C++ Redistributable - not included: see VCRedist-NOTICE.txt.
 
 Bogdy Menu (MIT) - mods\BogdyMenu.asi and mods\BogdyMenu\ when this package holds them.

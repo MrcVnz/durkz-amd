@@ -548,6 +548,7 @@ struct InputCopies {
 }
 
 /// A frame's inputs, from its dispatch to its present.
+#[derive(Clone)]
 struct Inputs {
     copies: Arc<InputCopies>,
     render: [u32; 2],
@@ -1166,9 +1167,14 @@ struct Pictures {
     /// past 2x (`crate::fgmulti`); only with more than one generated.
     earlier: Option<ID3D12Resource>,
     generated: Vec<ID3D12Resource>,
+    /// With pictures smaller than the title's: the presented one at their size, that the interface is taken off.
+    whole: Option<ID3D12Resource>,
     over: Vec<(ID3D12Resource, DXGI_FORMAT)>,
+    /// The interface we take off is not in this frame's picture: its plane holds nothing of it.
+    plain: AtomicBool,
     made_for: (u32, u32, i32),
-    /// Width, height and format of each of the title's planes over it.
+    /// Width, height and format of each of the title's planes over it; the
+    /// interface we take off its picture ([`crate::hudless::split`]) as [`SPLIT`].
     over_for: Vec<(u64, u32, i32)>,
     /// With a showing queue: the generated pictures and the title's own as the window shows
     /// them, scaled and with the planes over them. Drawn at the end of the title's frame: a draw
@@ -1177,7 +1183,16 @@ struct Pictures {
     ready_for: ([u32; 2], DXGI_FORMAT),
 }
 
+/// Stands for a format in [`Pictures::over_for`].
+const SPLIT: i32 = -1;
+
 impl Pictures {
+    /// The planes to lay over this frame's pictures.
+    fn planes(&self) -> &[(ID3D12Resource, DXGI_FORMAT)] {
+        let ours = self.over_for.last().is_some_and(|plane| plane.2 == SPLIT);
+        &self.over[..self.over.len() - usize::from(ours && self.plain.load(Relaxed))]
+    }
+
     /// Draws [`Pictures::ready`] on `list`, everything else at rest.
     fn finish(&self, host: &Host, list: &ID3D12GraphicsCommandList) {
         let (size, format) = self.ready_for;
@@ -1185,7 +1200,7 @@ impl Pictures {
             // SAFETY: an open list of ours and textures of ours in their states of rest.
             unsafe { list.ResourceBarrier(&[transition(to, PICTURE_REST, D3D12_RESOURCE_STATE_RENDER_TARGET)]) };
             crate::planes::record(host, list, to, size, format, from, DXGI_FORMAT(self.made_for.2), false);
-            for (plane, viewed) in &self.over {
+            for (plane, viewed) in self.planes() {
                 crate::planes::record(host, list, to, size, format, plane, *viewed, true);
             }
             // SAFETY: as above.
@@ -1312,10 +1327,13 @@ impl Front {
             unsafe {
                 list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST)]);
                 list.CopyResource(&back, &set.ready[picture]);
+                let mut state = D3D12_RESOURCE_STATE_COPY_DEST;
                 if crate::overlay::shown() {
+                    list.ResourceBarrier(&[transition(&back, state, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+                    state = D3D12_RESOURCE_STATE_RENDER_TARGET;
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
-                list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
+                list.ResourceBarrier(&[transition(&back, state, D3D12_RESOURCE_STATE_PRESENT)]);
             }
         })?;
         lane.execute(own);
@@ -1582,6 +1600,13 @@ struct Presenting {
     sent: u64,
     lists: Vec<OwnList>,
     hud_slots: crate::hudless::DescriptorSlots,
+    /// The title's interface came in its picture and was taken off: the pictures keep a plane for it, also for a frame
+    /// without one.
+    splits: bool,
+    /// The last picture had the interface taken off (it goes into the older one of the next).
+    was_split: bool,
+    /// Depth and motion at the pictures' size, where that is below the title's ([`Presenting::smaller_inputs`]).
+    small: Vec<Arc<InputCopies>>,
     pictures: Option<Arc<Pictures>>,
     /// On the showing queue ([`Lane`]): every set made; one nobody else holds is free.
     sets: Vec<Arc<Pictures>>,
@@ -1741,6 +1766,9 @@ impl Presenting {
             sent: 0,
             lists: Vec::new(),
             hud_slots: Default::default(),
+            splits: false,
+            was_split: false,
+            small: Vec::new(),
             pictures: None,
             sets: Vec::new(),
             batches: VecDeque::new(),
@@ -1914,17 +1942,17 @@ impl Presenting {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     list.CopyResource(&back, source);
                 }
-                if !whole || (!amd_ui && !pictures.over.is_empty()) {
+                if !whole || (!amd_ui && !pictures.planes().is_empty()) {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     if !whole {
                         crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
                     }
-                    for (plane, viewed) in pictures.over.iter().filter(|_| !amd_ui) {
+                    for (plane, viewed) in pictures.planes().iter().filter(|_| !amd_ui) {
                         crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
                     }
                 }
                 if crate::overlay::shown() {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
@@ -1991,12 +2019,64 @@ impl Presenting {
         }
     }
 
+    /// The inputs of a frame whose pictures are made at `size`, below the title's: as they are if they are no larger,
+    /// or with textures for them made smaller ([`crate::fgmulti::reduce`]) and what goes with their pixels. None where
+    /// they cannot be.
+    fn smaller_inputs(&mut self, i: &Inputs, size: [u32; 2]) -> Option<Inputs> {
+        if i.vectors_at_output || i.vectors_size != i.render || !crate::fgmulti::reduces(&i.copies.vectors, &i.copies.depth) {
+            return None;
+        }
+        if i.render[0] <= size[0] && i.render[1] <= size[1] {
+            return Some(i.clone());
+        }
+        let render = [i.render[0].min(size[0]), i.render[1].min(size[1])];
+        let per = [0, 1].map(|k| render[k] as f32 / i.render[k] as f32);
+        let vectors = crate::fgmulti::typed(describe(&i.copies.vectors).0.Format)?;
+        let like = |format| D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(render[0]),
+            Height: render[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let made_for = [like(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT), like(vectors)];
+        self.small.retain(|c| c.made_for == made_for);
+        let copies = match self.small.iter().find(|c| Arc::strong_count(c) == 1) {
+            Some(free) => free.clone(),
+            None => {
+                let made = Arc::new(InputCopies {
+                    depth: texture(&made_for[0], INPUT_REST)?,
+                    vectors: texture(&made_for[1], INPUT_REST)?,
+                    made_for,
+                    used_ms: AtomicU64::new(0),
+                });
+                self.small.push(made.clone());
+                made
+            }
+        };
+        Some(Inputs {
+            copies,
+            render,
+            vectors_size: render,
+            vectors_scale: [0, 1].map(|k| if i.vectors_scale[k] == 0.0 { per[k] } else { i.vectors_scale[k] * per[k] }),
+            jitter: [0, 1].map(|k| i.jitter[k] * per[k]),
+            ..i.clone()
+        })
+    }
+
     /// Our pictures for a frame of this size and format, with `count`
     /// generated ones, and our copies for the planes `over` it.
-    fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
+    fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over], split: bool, smaller: bool) -> Option<Arc<Pictures>> {
         let key = (size[0], size[1], format.0);
-        let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
-        let fits = |p: &&Arc<Pictures>| p.made_for == key && p.generated.len() == count && p.over_for == over_for;
+        let (over_descs, mut over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
+        if split {
+            over_for.push((u64::from(size[0]), size[1], SPLIT));
+        }
+        let fits = |p: &&Arc<Pictures>| p.made_for == key && p.generated.len() == count && p.over_for == over_for && p.whole.is_some() == (split && smaller);
         let lane = LANE.get().is_some();
         let window = self.window;
         let fits = |p: &&Arc<Pictures>| fits(p) && (!lane || p.ready_for == window);
@@ -2021,28 +2101,42 @@ impl Presenting {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             ..Default::default()
         };
-        let kept = texture(&desc, PICTURE_REST)?;
+        let drawn = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, ..desc };
+        let kept = texture(if smaller { &drawn } else { &desc }, PICTURE_REST)?;
         // On the showing queue only `kept` (the next frame's older picture) and `ready` outlive the list that writes
         // them: what is between is one for all sets, whose lists follow each other on one queue.
-        let shared = self.sets.first().filter(|_| lane).map(|p| (p.earlier.clone(), p.generated.clone()));
-        let (earlier, generated) = match shared {
+        let shared = self.sets.first().filter(|_| lane).map(|p| (p.earlier.clone(), p.generated.clone(), p.whole.clone()));
+        let over_shared = self.sets.first().filter(|_| lane).map(|p| p.over.clone());
+        let (earlier, generated, whole) = match shared {
             Some(shared) => shared,
             None => (
                 if count > 1 { Some(texture(&desc, PICTURE_REST)?) } else { None },
                 (0..count).map(|_| texture(&desc, PICTURE_REST)).collect::<Option<Vec<_>>>()?,
+                if split && smaller { Some(texture(&drawn, PICTURE_REST)?) } else { None },
             ),
         };
         // As the title's, less what only its own use needs: a copy is
-        // written by copies and read by the draw.
-        let over = over_descs
-            .into_iter()
-            .zip(over)
-            .map(|(mut desc, plane)| {
-                desc.Alignment = 0;
-                desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-                Some((texture(&desc, OVER_REST)?, plane.1))
-            })
-            .collect::<Option<Vec<_>>>()?;
+        // written by copies and read by the draw. (Ours, last: drawn into.)
+        let over = match over_shared {
+            Some(shared) => shared,
+            None => {
+                let ours = split.then_some((
+                    D3D12_RESOURCE_DESC {
+                        Format: crate::hudless::SPLIT_FORMAT,
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                        ..desc
+                    },
+                    crate::hudless::SPLIT_FORMAT,
+                ));
+                over_descs
+                    .into_iter()
+                    .zip(over)
+                    .map(|(desc, plane)| (D3D12_RESOURCE_DESC { Alignment: 0, Flags: D3D12_RESOURCE_FLAG_NONE, ..desc }, plane.1))
+                    .chain(ours)
+                    .map(|(desc, viewed)| Some((texture(&desc, OVER_REST)?, viewed)))
+                    .collect::<Option<Vec<_>>>()?
+            }
+        };
         let ready = if lane {
             // A target view is found by its texture's address, which a texture let go may have had.
             crate::host::invalidate_target_views();
@@ -2057,7 +2151,7 @@ impl Presenting {
         } else {
             Vec::new()
         };
-        let made = Arc::new(Pictures { kept, earlier, generated, over, made_for: key, over_for, ready, ready_for: window });
+        let made = Arc::new(Pictures { kept, earlier, generated, whole, over, plain: AtomicBool::new(false), made_for: key, over_for, ready, ready_for: window });
         if lane {
             self.sets.push(made.clone());
             tracing::info!(sets = self.sets.len(), "frame generation: a set of pictures made for the showing queue");
@@ -2102,6 +2196,17 @@ fn ahead_pictures(
     } else {
         None
     }
+}
+
+/// The size frames are generated at: the window's where it shows the title's pictures (of `size`) smaller, as it does
+/// 4K on a 1080p screen. Made at the title's size they were shrunk to the window's anyway, after up to four times the
+/// card's time and memory. `BOGDY_FG_AT_WINDOW=0`: always the title's.
+fn at_window(size: [u32; 2], window: [u32; 2]) -> [u32; 2] {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| bogdy_core::switches::var("BOGDY_FG_AT_WINDOW").is_none_or(|v| v.trim() != "0"));
+    // (A window of a few hundred lines is one being minimised or dragged.)
+    let below = |k: usize| window[k] * 10 <= size[k] * 9 && window[k] >= [960, 540][k];
+    if on && below(0) && below(1) { window } else { size }
 }
 
 /// Makes FSR's context for `made`.
@@ -2448,6 +2553,19 @@ pub(crate) fn present(
     if adapt.is_some() && p.adapt.paused() {
         return aside(p, &crate::fgadapt::PAUSED_FRAMES);
     }
+    // Pictures larger than the window: everything from here on is of the window's size.
+    let at = if LANE.get().is_some() && !amd_path && (hudless.is_none() || crate::hudless::splits(format)) {
+        at_window(size, window)
+    } else {
+        size
+    };
+    let full = (inputs.copies.clone(), inputs.render);
+    let title_size = size;
+    let (size, inputs) = match (at != size).then(|| p.smaller_inputs(&inputs, at)).flatten() {
+        Some(smaller) => (at, smaller),
+        None => (size, inputs),
+    };
+    let smaller = size != title_size;
     let failed = &FAILED[generator.index()];
     // Under AMD's swap chain FSR reads the back buffer our picture is drawn
     // into (stretched to the window): its context is made for the window.
@@ -2487,32 +2605,6 @@ pub(crate) fn present(
         give_up(generator, format_args!("AMD's swap chain's presents could not be waited for (FidelityFX {result})"));
         return aside(p, failed);
     }
-    // AMD's swap chain has its own pictures for the generated frames.
-    let count = if amd_path { 0 } else { each as usize };
-    let pictures_before = p.pictures.clone();
-    let Some(pictures) = p.pictures_for(size, format, count, over) else {
-        give_up(generator, format_args!("no textures for the generated frames"));
-        return aside(p, failed);
-    };
-    let fresh_proxy = amd_path && !p.feature.as_ref().is_some_and(|f| f.made_for == wanted);
-    if fresh_proxy {
-        // The context before is configured off the swap chain first.
-        p.pause_fsr_proxy();
-    }
-    let reset = p.anew || inputs.reset || p.earlier.is_none() || fresh_proxy;
-    let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
-    let mut made = None;
-    if feature.is_none() && ahead_for.is_some() && p.feature.is_none() {
-        // The context the first present made ahead, if it is for this frame.
-        if let Some(ahead) = prewarm::take(&wanted) {
-            feature = Some(ahead.clone());
-            made = Some(Some(ahead));
-        }
-    }
-    // Why the generation failed, if it did.
-    let mut failure: Option<String> = None;
-    let swap_chain = p.swap_chain.as_raw();
-    let frame_ms = p.step.as_secs_f32() * 1000.0;
     // Only where the interface is no plane of the present and FSR generates.
     // (Never under AMD's swap chain, whose input is the back buffer.)
     // V2.7, AMD (`BOGDY_FSR_FG_PROXY_HUDLESS=1`, opt-in): under AMD's swap chain its
@@ -2550,6 +2642,44 @@ pub(crate) fn present(
         }),
         (hudless, _) => hudless,
     };
+    // Where the title laid its interface into its picture (at 4K), it is taken off again and goes on as a plane over
+    // it, as the title itself hands it over at other sizes: everything below makes pictures of the scene alone.
+    // (`split`: the scene, and the slot of the draw that makes the plane.)
+    let split = hudless
+        .as_ref()
+        .filter(|_| !amd_path && crate::hudless::splits(format))
+        .and_then(|scene| Some((scene.clone(), p.hud_slots.available(hud_completed)?)));
+    // (Of a picture made smaller the colour without the interface is of another size.)
+    let hudless = hudless.filter(|_| split.is_none() && !smaller);
+    p.splits = split.is_some() || (p.splits && over.is_empty() && hudless.is_none() && !amd_path);
+    let split_changed = std::mem::replace(&mut p.was_split, split.is_some()) != split.is_some();
+    // AMD's swap chain has its own pictures for the generated frames.
+    let count = if amd_path { 0 } else { each as usize };
+    let pictures_before = p.pictures.clone();
+    let Some(pictures) = p.pictures_for(size, format, count, over, p.splits, smaller) else {
+        give_up(generator, format_args!("no textures for the generated frames"));
+        return aside(p, failed);
+    };
+    pictures.plain.store(split.is_none(), Relaxed);
+    let fresh_proxy = amd_path && !p.feature.as_ref().is_some_and(|f| f.made_for == wanted);
+    if fresh_proxy {
+        // The context before is configured off the swap chain first.
+        p.pause_fsr_proxy();
+    }
+    let reset = p.anew || inputs.reset || p.earlier.is_none() || fresh_proxy || split_changed;
+    let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
+    let mut made = None;
+    if feature.is_none() && ahead_for.is_some() && p.feature.is_none() {
+        // The context the first present made ahead, if it is for this frame.
+        if let Some(ahead) = prewarm::take(&wanted) {
+            feature = Some(ahead.clone());
+            made = Some(Some(ahead));
+        }
+    }
+    // Why the generation failed, if it did.
+    let mut failure: Option<String> = None;
+    let swap_chain = p.swap_chain.as_raw();
+    let frame_ms = p.step.as_secs_f32() * 1000.0;
     let proxy_copy = if amd_path { hudless.as_ref().and_then(|ring| p.proxy_hudless_for(ring)) } else { None };
     let hudless = if amd_path && proxy_copy.is_none() { None } else { hudless };
     // V3.0 (`BOGDY_FG_WORKER`, aggressive level): under AMD's swap chain, the
@@ -2739,7 +2869,7 @@ pub(crate) fn present(
         let completed = unsafe { p.fence.GetCompletedValue() };
         // (Over about a second: one long frame does not switch the multiplier.)
         let base_fps = 1.0 / p.mean_step(24).as_secs_f64().max(1e-3);
-        let interface = !over.is_empty() || hudless.is_some();
+        let interface = !over.is_empty() || hudless.is_some() || split.is_some();
         crate::fgmulti::begin(each, base_fps, interface, describe(&inputs.copies.vectors).0.Format, completed, p.sent + 1, Some(&p.fence))
     };
     let plan = multi.as_ref().map_or_else(crate::fgmulti::Plan::standard, |m| m.plan.clone());
@@ -2774,7 +2904,8 @@ pub(crate) fn present(
         // one does (`crate::barriers::bracket`); our pictures and copies in
         // their states of rest, which they are left in.
         unsafe {
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            let reads = if split.is_some() || smaller { crate::barriers::ACCESS_SHADER_RESOURCE } else { crate::barriers::ACCESS_COPY_SOURCE };
+            let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
                 read.extend(there);
@@ -2787,19 +2918,39 @@ pub(crate) fn present(
                 list.ResourceBarrier(&[transition(earlier, D3D12_RESOURCE_STATE_COPY_DEST, PICTURE_REST)]);
             }
             crate::barriers::record_textures(list, &read);
-            list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
-            list.CopyResource(&pictures.kept, &shown.texture);
+            const TARGET: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            const COPIED: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_COPY_DEST;
+            // `kept` and what the interface is taken off, both left in [`PICTURE_REST`].
+            let bring = |from: &ID3D12Resource, to: &ID3D12Resource| {
+                let state = if smaller { TARGET } else { COPIED };
+                list.ResourceBarrier(&[transition(to, PICTURE_REST, state)]);
+                if smaller {
+                    crate::planes::resize(host, list, from, to, size, format);
+                } else {
+                    list.CopyResource(to, from);
+                }
+                list.ResourceBarrier(&[transition(to, state, PICTURE_REST)]);
+            };
+            if let (Some((scene, slot)), Some((plane, _))) = (&split, pictures.over.last()) {
+                list.ResourceBarrier(&[transition(scene, COPIED, PICTURE_REST), transition(plane, OVER_REST, TARGET)]);
+                bring(scene, &pictures.kept);
+                let whole = pictures.whole.as_ref().inspect(|whole| bring(&shown.texture, whole)).unwrap_or(&shown.texture);
+                crate::hudless::split(list, [whole, &pictures.kept], format, plane, *slot);
+                list.ResourceBarrier(&[transition(scene, PICTURE_REST, COPIED), transition(plane, TARGET, OVER_REST)]);
+            } else {
+                bring(&shown.texture, &pictures.kept);
+            }
             for ((ours, _), plane) in pictures.over.iter().zip(over) {
                 list.ResourceBarrier(&[transition(ours, OVER_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
                 list.CopyResource(ours, &plane.0.texture);
                 list.ResourceBarrier(&[transition(ours, D3D12_RESOURCE_STATE_COPY_DEST, OVER_REST)]);
             }
             crate::barriers::record_textures(list, &unread);
-            list.ResourceBarrier(&[transition(
-                &pictures.kept,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            )]);
+            list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+            if !Arc::ptr_eq(&full.0, &inputs.copies) {
+                let [from, to] = [&full.0, &inputs.copies].map(|c| [&c.vectors, &c.depth]);
+                crate::fgmulti::reduce(host, list, from, full.1, to, inputs.render, value, &fence);
+            }
             if let Some(feature) = &feature {
                 let to_write: Vec<_> = pictures
                     .generated
@@ -2895,6 +3046,13 @@ pub(crate) fn present(
                             forth,
                     };
                     let halves = || {
+                        if given.hudless.is_some() {
+                            static SAID: std::sync::Once = std::sync::Once::new();
+                            SAID.call_once(|| tracing::warn!(
+                                format = format.0,
+                                "frame generation: 4x by our own coarser passes: the interface is in the picture and could not be taken off it (said once)"
+                            ));
+                        }
                         // (After a cut there is no older picture: our passes.)
                         if reset || !crate::fgmulti::halves_wanted(m.plan.shown.len() as u32) || given.earlier.is_none() || given.depth_before.is_none() || given.hudless.is_some() {
                             return false;
@@ -2947,6 +3105,12 @@ pub(crate) fn present(
         }
     });
     p.halves_of = halved.get().filter(|_| ran);
+    if let Some((scene, slot)) = split.filter(|_| ran) {
+        // run() signalled this value behind the list that draws with it.
+        p.hud_slots.submitted(slot, p.sent);
+        let lease = crate::hudless::hold(&scene);
+        p.retire(Box::new((scene, lease)));
+    }
     if let Some(kept) = to_keep.filter(|_| ran) {
         kept.sent();
     }
@@ -2954,7 +3118,7 @@ pub(crate) fn present(
     // (`BOGDY_FSR_HUDLESS`: the copy and its ring lease too, so the ring does
     // not write over it before the list has run.)
     let hudless_lease = hudless.as_ref().and_then(crate::hudless::hold);
-    p.retire(Box::new((pictures.clone(), before, inputs_before, inputs.copies.clone(), feature.clone(), hudless.clone(), hudless_lease)));
+    p.retire(Box::new((pictures.clone(), before, inputs_before, inputs.copies.clone(), full.0, feature.clone(), hudless.clone(), hudless_lease)));
     // A picture of the layer's own can be released on the very next present:
     // kept until this list, which has a later, independent fence, has run.
     if shown.rest().is_some() {
@@ -4051,7 +4215,7 @@ mod lane_tests {
                     p.steps.push_back(last.elapsed());
                     last = Instant::now();
                     if p.steps.len() > 24 { p.steps.pop_front(); }
-                    let set = p.pictures_for([2560, 1440], format, 3, &[]).unwrap();
+                    let set = p.pictures_for([2560, 1440], format, 3, &[], false, false).unwrap();
                     for _ in 0..lists { p.run(host, |l| work(l, (ms * a_ms / lists as f64).round() as usize)); }
                     p.run(host, |l| for t in set.generated.iter().chain([&set.kept]) {
                         l.ResourceBarrier(&[transition(t, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);

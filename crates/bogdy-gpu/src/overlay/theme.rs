@@ -153,45 +153,45 @@ mod tests {
 pub mod neon {
     use super::Rgb;
 
-    pub const GROUND: Rgb = [8, 11, 17];
-    pub const GROUND_TOP: Rgb = [15, 20, 29];
-    pub const SIDE: Rgb = [11, 15, 22];
-    pub const CARD: Rgb = [19, 25, 35];
-    pub const CARD_LIFT: Rgb = [20, 44, 78];
-    pub const LINE: Rgb = [40, 53, 73];
-    pub const IVORY: Rgb = [236, 238, 242];
-    pub const TEXT: Rgb = [200, 202, 208];
-    pub const DIM: Rgb = [146, 146, 156];
-    /// The brand, a chosen value.
-    pub const ACCENT: Rgb = [92, 200, 255];
-    /// The active item: its edge, bar and arrows.
-    pub const ACTIVE: Rgb = [90, 156, 255];
-    /// Quiet figures and key hints.
-    pub const STEEL: Rgb = [178, 196, 220];
-    /// The far end of a steel gradient.
-    pub const STEEL_DEEP: Rgb = [132, 154, 186];
-    pub const MINT: Rgb = [110, 231, 168];
-    pub const AMBER: Rgb = [255, 179, 71];
+    /// The dark behind the words, laid thin over the picture.
+    pub const GROUND: Rgb = [9, 7, 14];
+    /// The brand's two ends: a chosen row, a hitch, a figure at its limit.
+    pub const ACCENT: Rgb = [255, 90, 60];
+    pub const ACTIVE: Rgb = [255, 61, 139];
+    pub const IVORY: Rgb = [255, 255, 255];
+    pub const TEXT: Rgb = [226, 225, 230];
+    pub const DIM: Rgb = [168, 166, 176];
+    /// Quiet figures.
+    pub const STEEL: Rgb = [200, 198, 208];
+    pub const STEEL_DEEP: Rgb = [150, 147, 160];
+    /// An empty track.
+    pub const LINE: Rgb = [90, 86, 100];
+    /// Applies at once.
+    pub const MINT: Rgb = [255, 177, 153];
+    pub const AMBER: Rgb = [255, 194, 75];
     pub const RED: Rgb = [255, 108, 108];
 
-    // Pool colours of the F9 memory bar (moved here from perf.rs so every
-    // colour lives in this module).
+    // Pool colours of the F9 memory bar.
+    pub const POOL_COPIES: Rgb = [255, 194, 75];
+    pub const POOL_GEOMETRY: Rgb = [90, 209, 255];
+    pub const POOL_RAY_TRACING: Rgb = [140, 122, 255];
+    pub const POOL_FED_HEAP: Rgb = [255, 150, 190];
     pub const POOL_BIND: Rgb = [45, 212, 191];
-    pub const POOL_FRAME_GEN: Rgb = [196, 132, 252];
     pub const POOL_SHARPEN: Rgb = [134, 239, 172];
-    pub const POOL_RAY_RECONSTRUCTION: Rgb = [129, 140, 248];
+    pub const POOL_RAY_RECONSTRUCTION: Rgb = [196, 132, 252];
     pub const POOL_UPLOAD: Rgb = [163, 230, 53];
     pub const POOL_READ_BACK: Rgb = [214, 178, 138];
     pub const POOL_DIAGNOSTICS: Rgb = [168, 159, 150];
-    pub const POOL_ALIAS: Rgb = [245, 210, 122];
-    pub const POOL_FREE: Rgb = [44, 54, 70];
+    pub const POOL_ALIAS: Rgb = [245, 226, 160];
+    pub const POOL_OTHER: Rgb = [141, 135, 150];
+    pub const POOL_FREE: Rgb = [70, 66, 80];
 }
 
 #[cfg(test)]
 #[test]
 fn neon_text_keeps_aa_contrast_on_its_grounds() {
     use neon::*;
-    for ground in [GROUND, GROUND_TOP, SIDE, CARD, CARD_LIFT] {
+    for ground in [GROUND, [36, 34, 42]] {
         for (name, text) in [("ivory", IVORY), ("text", TEXT), ("dim", DIM), ("accent", ACCENT), ("active", ACTIVE), ("steel", STEEL), ("steel deep", STEEL_DEEP), ("mint", MINT), ("amber", AMBER), ("red", RED)] {
             let ratio = contrast(text, ground);
             assert!(ratio >= 4.5, "{name} on {ground:?}: {ratio:.2}");

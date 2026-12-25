@@ -79,7 +79,7 @@ trazado de rayos por hardware; con OTHER borra `BOGDY_GPU_VENDOR`. Para que la p
 | BOGDY_PRELOAD_HOLD | on (off en NVIDIA) | el jugador no tiene control hasta que todos los pipelines listados estan hechos (tarjeta de carga centrada); 0 = como antes |
 | BOGDY_PRELOAD_HOLD_MAX_S | 900 | segundos maximos de espera; despues se devuelve el control |
 | BOGDY_MENU_EXPERT | sin definir | 1 = F10 muestra tambien la pagina "Sin probar" |
-| BOGDY_LANGUAGE | auto (idioma de Windows) | idioma de F10/F9/tarjeta: en, es (tambien fila F10 "Idioma") |
+| BOGDY_LANGUAGE | en (`auto`: idioma de Windows) | idioma de F10/F9/tarjeta: en, es, fr, pt-BR (tambien fila F10 "Idioma") |
 | BOGDY_RT_PRESET | full | off / lite / full: valores de las opciones rt_* del juego (fila F10 "Trazado de rayos"); off y lite ademas reajustan (refit) las estructuras BLAS en movimiento cada 2 frames en el host (lite de V2.1) |
 | BOGDY_RT | hardware | hardware / off: off = los rayos trazan un TLAS vacio (fila F10 "Trazado de rayos (motor)", pagina Trazado de rayos; al arrancar). La variable gana a la fila |
 | BOGDY_FRAME_RATE | la del juego | 20/30/40/60/120/unlimited (= 240): limite de FPS del juego (fila F10 "Limite de FPS", en vivo) |
@@ -508,6 +508,7 @@ de AMD (`BOGDY_FSR_FG_PROXY=1` la sigue forzando).
 | BOGDY_FG_ADAPT_HOLD_MS | 2500 (ms, 500-10000) | Cuanto debe durar la condicion antes de pausar o reanudar | tests |
 | BOGDY_FG_ADAPT_MAX_HZ | el refresco del monitor (Hz, 30-1000) | Techo de la pantalla cuando el rango VRR acaba antes que el refresco | tests |
 | BOGDY_FG_PACING_CHECK | **encendido** (solo log; `0` lo apaga) | Con la swap chain de AMD, cada 5 s y al cambiar dice si se cumplen las condiciones del ritmo por driver (pantalla completa, sin VSync, tearing, 2x base bajo el refresco, FG 4) o cual falta | tests |
+| BOGDY_FG_AT_WINDOW | encendido (`0` lo apaga) | Con una ventana mas pequena que la imagen del juego (4K en una pantalla de 1080p), los fotogramas se generan al tamano de la ventana y no al de la imagen, que se encogia despues igualmente: menos tiempo y memoria de la tarjeta. |
 | BOGDY_FG_POOL_TRIM | apagado (`1`/`on`; solo AMD) | Suelta las copias de entrada de FG y las texturas HUDLESS ociosas tras 10 s. Volver a crecer puede dar un tiron de pocos ms | tests |
 | BOGDY_FG_HYBRID_SPIN | **encendido en el paquete AMD** por el nombre antiguo `BOGDY_FSR_FG_PACING_TUNING=1` que pone ENV_AMD (motor solo: apagado) | El hilo de ritmo de la swap chain de AMD duerme parte de la espera (hybrid spin + espera por valla) en vez de girar al 100 % (FidelityFX-SDK #206). `0`/`off` lo apaga aunque el nombre antiguo este puesto (el nuevo gana). Cada 30 s el log da los nucleos usados, para el A/B | tests |
 | BOGDY_D3D12MA_TIGHT | **apagado** (`1` lo enciende; arreglo de rendimiento V2.8, antes encendido) | D3D12MA compilado con las cabeceras del Agility SDK 1.620.2 puede usar tight alignment donde el dispositivo lo admite. Encendido, D3D12MA tambien lo pide para texturas y deja de pedir la alineacion pequena de 4 KB, asi que la colocacion cambia respecto a V2.7; sin ganancia medida (auditoria GPU V2.8). Apagado = colocacion de V2.7. RUNTIME_ONLY | tests |

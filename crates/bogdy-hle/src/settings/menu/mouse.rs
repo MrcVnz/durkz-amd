@@ -78,8 +78,7 @@ pub(super) fn step(s: &mut State, point: [f32; 2], down: [bool; 2], wheel: i32) 
         act_on(s, act);
         changed = true;
     }
-    let (categories, rows) = s.menu.shown;
-    let at = view::hit(point, categories, rows);
+    let at = view::hit(point, s.menu.shown);
     if moved
         && s.menu.edit.is_none()
         && let Some(Hit::Row(slot, _)) = at

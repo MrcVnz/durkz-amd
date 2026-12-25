@@ -714,7 +714,7 @@ pub(crate) fn combine(list: &windows::Win32::Graphics::Direct3D12::ID3D12Graphic
     let Some(pass) = compose::pass(&host.device) else { return false };
     // SAFETY: live textures.
     let (out_desc, after_desc) = unsafe { (out.GetDesc(), pre.scratch[0].GetDesc()) };
-    let Some(pipeline) = pass.pipeline(&host.device, out_desc.Format) else { return false };
+    let Some(pipeline) = pass.pipeline(&host.device, out_desc.Format, false) else { return false };
     let [after, shown_copy] = &pre.scratch;
     let t = crate::host::transition;
     let (copy_dest, read, target) =
@@ -751,6 +751,43 @@ pub(crate) fn combine(list: &windows::Win32::Graphics::Direct3D12::ID3D12Graphic
     }
 }
 
+/// Whether [`split`] can take the interface off pictures of `format`: display
+/// values from 0 to 1, as its arithmetic and the draw of planes have them.
+pub(crate) fn splits(format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM)
+        && !crate::hdr::hdr_active()
+        && crate::host::host()
+            .and_then(|host| compose::pass(&host.device)?.pipeline(&host.device, SPLIT_FORMAT, true))
+            .is_some()
+}
+
+/// Records into `list` the title's interface alone into `out` (a render
+/// target of [`SPLIT_FORMAT`]), as a plane laid over the picture by its alpha:
+/// what `shown` (the picture with the interface) has that `scene` (the copy in
+/// front of the interface's composite, of the same size and `format`) has not.
+/// Laid over `scene` it is `shown` again. Both are in a pixel shader's read
+/// state. False if nothing was recorded.
+pub(crate) fn split(
+    list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+    [shown, scene]: [&ID3D12Resource; 2],
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    out: &ID3D12Resource,
+    slot: u32,
+) -> bool {
+    let Some(host) = crate::host::host() else { return false };
+    let Some(pass) = compose::pass(&host.device) else { return false };
+    let Some(pipeline) = pass.pipeline(&host.device, SPLIT_FORMAT, true) else { return false };
+    // SAFETY: a live texture.
+    let desc = unsafe { out.GetDesc() };
+    // SAFETY: as the caller says.
+    unsafe { pass.record(&host.device, list, slot, &pipeline, [shown, scene, scene], [format, format], out, [desc.Width as u32, desc.Height]) }
+}
+
+/// The plane [`split`] makes.
+pub(crate) const SPLIT_FORMAT: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT =
+    windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+
 /// The pass of [`combine`]: one triangle over the target, each pixel the
 /// presented one's plus the copy in front of the composite's minus the
 /// title's texture's (`before - after` first: exactly 0 where they match).
@@ -775,6 +812,49 @@ float4 texel(float4 at : SV_Position) : SV_Target {
     float4 s = shown.Load(p);
     return float4(s.rgb + (before.Load(p).rgb - after.Load(p).rgb), s.a);
 }
+// The interface (`split`). A pixel is `behind * (1 - a) + own`: the least `a` that can give it is known from the
+// pixel alone. How much of what is behind really comes through is seen beside it: with none, the picture does not
+// follow what is behind (the map), and the least would let the scene of another moment shine through it.
+float least_of(float3 with, float3 behind) {
+    const float3 d = with - behind, needs = d > 0.0 ? d / max(1.0 - behind, 0.001) : -d / max(behind, 0.001);
+    return saturate(max(needs.r, max(needs.g, needs.b)));
+}
+float4 hud_alone(float4 at : SV_Position) : SV_Target {
+    const int3 p = int3(int2(at.xy), 0);
+    const float3 with = shown.Load(p).rgb, behind = before.Load(p).rgb, d = with - behind;
+    [branch] if (all(abs(d) < 0.0005)) return 0.0;
+    const float least = least_of(with, behind);
+    [branch] if (least > 0.97) return float4(with, 1.0);
+    uint2 size;
+    shown.GetDimensions(size.x, size.y);
+    float3 sum_with = 0.0, sum_behind = 0.0;
+    float both = 0.0, own = 0.0, all_with = 0.0, n = 0.0;
+    [loop] for (int y = -8; y <= 8; y += 2)
+        [loop] for (int x = -8; x <= 8; x += 2) {
+            const int3 q = int3(clamp(p.xy + int2(x, y), 0, int2(size) - 1), 0);
+            const float3 a = shown.Load(q).rgb, b = before.Load(q).rgb;
+            // (Not the words on a panel, whole whatever it lets through.)
+            if (any(abs(a - b) >= 0.0005) && least_of(a, b) <= 0.97) {
+                sum_with += a;
+                sum_behind += b;
+                both += dot(a, b);
+                own += dot(b, b);
+                all_with += dot(a, a);
+                n += 1.0;
+            }
+        }
+    own -= dot(sum_behind, sum_behind) / n;
+    both -= dot(sum_with, sum_behind) / n;
+    all_with -= dot(sum_with, sum_with) / n;
+    // (Only where the two clearly go together: by chance alone some of it always seems to come through. Taken for whole,
+    // a part keeps the title's own picture behind it, which is right but moves at the title's rate.)
+    const float together = both > 0.0 ? both * both / max(own * all_with, 1e-9) : 0.0;
+    const float through = saturate(both / max(own, 1e-9)) * smoothstep(0.5, 0.8, together);
+    // Flat behind: nothing is seen of it. A strong part is taken for whole, a faint one for a tint over the scene.
+    const float hides = own > n * 0.0004 ? 1.0 - through : lerp(least, 1.0, smoothstep(0.15, 0.4, least));
+    const float alpha = max(least, hides);
+    return float4(saturate(with - behind * (1.0 - alpha)), alpha);
+}
 "#;
 
     pub(super) struct Pass {
@@ -787,7 +867,7 @@ float4 texel(float4 at : SV_Position) : SV_Target {
         step: u32,
         target_step: u32,
         root: ID3D12RootSignature,
-        made: Mutex<Vec<(i32, Option<ID3D12PipelineState>)>>,
+        made: Mutex<Vec<((i32, bool), Option<ID3D12PipelineState>)>>,
     }
 
     // SAFETY: D3D12 objects are free-threaded.
@@ -858,27 +938,28 @@ float4 texel(float4 at : SV_Position) : SV_Target {
             }
         }
 
-        /// The pipeline that draws into a target of `format`.
-        pub(super) fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT) -> Option<ID3D12PipelineState> {
+        /// The pipeline that draws into a target of `format`: the picture
+        /// without the interface, or (`interface`) the interface alone.
+        pub(super) fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, interface: bool) -> Option<ID3D12PipelineState> {
             let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, pipeline)) = made.iter().find(|m| m.0 == format.0) {
+            if let Some((_, pipeline)) = made.iter().find(|m| m.0 == (format.0, interface)) {
                 return pipeline.clone();
             }
-            let pipeline = match self.make(device, format) {
+            let pipeline = match self.make(device, format, interface) {
                 Ok(pipeline) => Some(pipeline),
                 Err(e) => {
                     tracing::warn!(error = %e, format = format.0, "frame generation: no pipeline to compose the colour without the interface");
                     None
                 }
             };
-            made.push((format.0, pipeline.clone()));
+            made.push(((format.0, interface), pipeline.clone()));
             pipeline
         }
 
-        fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT) -> windows::core::Result<ID3D12PipelineState> {
+        fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, interface: bool) -> windows::core::Result<ID3D12PipelineState> {
             use windows::core::s;
             let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-            let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
+            let ps = crate::host::compile(SOURCE, if interface { s!("hud_alone") } else { s!("texel") }, s!("ps_5_1"))?;
             let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
             let mut blending = D3D12_BLEND_DESC::default();
             blending.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
@@ -973,7 +1054,9 @@ float4 texel(float4 at : SV_Position) : SV_Target {
     fn the_compose_shader_compiles() {
         use windows::core::s;
         crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).expect("vertex shader compiles");
-        crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).expect("pixel shader compiles");
+        for entry in [s!("texel"), s!("hud_alone")] {
+            crate::host::compile(SOURCE, entry, s!("ps_5_1")).expect("pixel shader compiles");
+        }
     }
 }
 
@@ -1019,4 +1102,72 @@ fn stale_hud_copies_are_rejected_on_resize_or_format_change() {
     shown.Height = 1080;
     shown.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     assert!(!compatible_copy(&shown, &scratch));
+}
+
+/// Laid over the scene, the plane gives the picture back; over the scene of
+/// another moment, nothing of it shines through what is opaque.
+#[test]
+#[ignore = "requires a D3D12 adapter"]
+fn the_interface_comes_off_and_goes_back_on() {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+    const W: usize = 512;
+    const H: usize = 256;
+    let scene = |x: usize, y: usize, shift: usize| {
+        let v = ((x + shift) / 5 * 37 + y / 7 * 53) % 200;
+        [30 + v as u8, 40 + (v * 2 / 3) as u8, 60 + (v / 2) as u8]
+    };
+    // A map (its own lines, opaque), a dark panel over the scene, white words, a faint tint.
+    let over = |x: usize, y: usize| match (x, y) {
+        (20..=119, 40..=199) => ([[70u8, 90, 60], [150, 140, 120], [40, 60, 90]][(x / 9 + y / 13) % 3], 1.0f32),
+        (160..=259, 40..=199) if (y / 6) % 4 == 0 && x % 3 != 0 => ([255; 3], 1.0),
+        (160..=259, 40..=199) => ([0; 3], 0.6),
+        (300..=479, 40..=199) => ([200, 0, 0], 0.08),
+        _ => ([0; 3], 0.0),
+    };
+    let mut with = Vec::new();
+    let mut behind = Vec::new();
+    for (x, y) in (0..H).flat_map(|y| (0..W).map(move |x| (x, y))) {
+        let (own, a) = over(x, y);
+        let s = scene(x, y, 0);
+        behind.extend([s[0], s[1], s[2], 255]);
+        with.extend((0..3).map(|c| (f32::from(s[c]) * (1.0 - a) + f32::from(own[c]) * a).round() as u8).chain([255]));
+    }
+    let format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    assert!(splits(format));
+    let size = [W as u32, H as u32];
+    use crate::overlay::on_card;
+    let (plane, _) = on_card(size, &[&with, &behind], format, SPLIT_FORMAT, &vec![0; W * H * 4], |list, read, out| {
+        assert!(split(list, [&read[0], &read[1]], format, out, 0));
+    });
+    let (mut worst, mut shines) = (0.0f32, [0.0f32; 3]);
+    for (i, p) in plane.chunks_exact(4).enumerate() {
+        let (x, y) = (i % W, i / W);
+        let through = 1.0 - f32::from(p[3]) / 255.0;
+        let later = scene(x, y, 11);
+        for c in 0..3 {
+            let laid = |s: u8| f32::from(p[c]) + f32::from(s) * through;
+            worst = worst.max((laid(behind[4 * i + c]) - f32::from(with[4 * i + c])).abs());
+            let (own, a) = over(x, y);
+            let truth = f32::from(later[c]) * (1.0 - a) + f32::from(own[c]) * a;
+            let part = if x < 140 { 0 } else if x < 280 { 1 } else { 2 };
+            shines[part] += (laid(later[c]) - truth).abs() / (100.0 * 160.0 * 3.0);
+        }
+    }
+    println!("back on: {worst:.1} of 255 off at most; over a later scene, on average: map {:.2}, panel {:.2}, tint {:.2}", shines[0], shines[1], shines[2]);
+    assert!(worst <= 1.6, "{worst}");
+    // At 4K, the HUD on a tenth of it.
+    let (w, h) = (3840usize, 2160usize);
+    let behind: Vec<u8> = (0..w * h).flat_map(|i| [(i % 201) as u8, (i / w % 199) as u8, 90, 255]).collect();
+    let mut with = behind.clone();
+    for p in with.chunks_exact_mut(4).enumerate().filter(|(i, _)| i % w < 1200 && i / w < 700).map(|(_, p)| p) {
+        (p[0], p[1], p[2]) = (p[0] / 2, p[1] / 2, 30);
+    }
+    let under = vec![0; w * h * 4];
+    let times: Vec<f64> = (0..5)
+        .map(|_| on_card([w as u32, h as u32], &[&with, &behind], format, SPLIT_FORMAT, &under, |list, read, out| {
+            assert!(split(list, [&read[0], &read[1]], format, out, 0));
+        }).1)
+        .collect();
+    println!("the card, at 4K: {times:.3?} ms");
+    assert!(shines[0] < 2.5 && shines[1] < 6.0 && shines[2] < 2.5, "{shines:?}");
 }

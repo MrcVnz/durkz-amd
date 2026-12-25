@@ -63,7 +63,7 @@ pub(super) fn adjust(s: &mut State, o: usize, index: usize, act: u32) {
 pub(super) fn mouse(s: &mut State, [x, y]: [f32; 2], down: bool, held: bool) -> Option<bool> {
     let slider = s.menu.slider.as_ref()?;
     if !slider.dragging {
-        let on_row = (y - row_middle(slider.slot)).abs() <= 20.0;
+        let on_row = (y - row_middle(slider.slot, s.menu.shown.chosen)).abs() <= 20.0;
         let target = (TRACK_START - 8.0..=TRACK_END + 8.0).contains(&x) || (RESET_START..RESET_END).contains(&x);
         // A press that predates the menu cannot start a drag.
         if !(down && !held && on_row && target) {
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(first_person_fov(), None);
         close(&mut s);
         assert_eq!(first_person_fov(), Some(91.0));
-        assert!(mouse(&mut s, [TRACK_START, row_middle(0)], true, false).is_none());
+        assert!(mouse(&mut s, [TRACK_START, row_middle(0, 0)], true, false).is_none());
         assert!(!drag(&mut s, TRACK_START, true));
         assert_eq!(s.file.text(), text);
 

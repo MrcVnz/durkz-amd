@@ -124,13 +124,17 @@ pub fn ready() -> bool {
 /// The version the last context made runs, as the runtime names it.
 static RUNNING: Mutex<Option<String>> = Mutex::new(None);
 
+/// The version the last context made runs; none if none was made.
+pub(crate) fn running() -> Option<String> {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// The FSR version that answers: the one the last context made runs, else
 /// the newest the runtime offers (the one it picks), asked once: AMD's
 /// runtime reads ~50 MB of its files for each answer, 170 ms or more.
 pub fn version() -> Option<String> {
     static OFFERED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    running.or_else(|| {
+    running().or_else(|| {
         if !ready() {
             return None;
         }

@@ -167,7 +167,7 @@ pub fn exposure_status() -> String {
 
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
 /// its list has run, and a present records one for each plane it draws.
-const VIEWS: u32 = 64;
+const VIEWS: u32 = 128;
 
 /// What the planes are drawn with: the heap of their views, the root
 /// signature, and a pipeline for each back buffer format, blending or not
@@ -358,6 +358,12 @@ pub(crate) fn record(
     record_to(host, list, target, size, format, plane, viewed, blend)
 }
 
+/// Records the picture `from` drawn over all of `to`, a render target of `size`, both of `format`, as the window would
+/// show it, but for the exposure, which is the window's own.
+pub(crate) fn resize(host: &crate::host::Host, list: &ID3D12GraphicsCommandList, from: &ID3D12Resource, to: &ID3D12Resource, size: [u32; 2], format: DXGI_FORMAT) -> bool {
+    draw(host, list, host.rtv(0, Some(to), None), size, format, from, format, false, 1.0)
+}
+
 /// As [`record`], into the render target view `target` (of a heap of the
 /// caller's: AMD's frame generation swap chain records from its own thread,
 /// which must not share the host's views).
@@ -371,6 +377,22 @@ pub(crate) fn record_to(
     plane: &ID3D12Resource,
     viewed: DXGI_FORMAT,
     blend: bool,
+) -> bool {
+    let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
+    draw(host, list, target, size, format, plane, viewed, blend, exposure_mul)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    target: D3D12_CPU_DESCRIPTOR_HANDLE,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    blend: bool,
+    exposure_mul: f32,
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
@@ -396,7 +418,6 @@ pub(crate) fn record_to(
         list.SetGraphicsRootDescriptorTable(0, gpu);
         let hdr = crate::hdr::hdr_active();
         let flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 } | if blend { 0 } else { 4 };
-        let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
         let constants = [crate::hdr::paper_white().to_bits(), flags, exposure_mul.to_bits()];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);

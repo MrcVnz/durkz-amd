@@ -179,19 +179,25 @@ pub(crate) fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
 pub(crate) struct Mask {
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// How far the text advances, and how many columns the picture starts
+    /// before it (slanted letters reach out of their advance on both sides).
+    pub(crate) advance: u32,
+    pub(crate) lead: u32,
+    /// The row the capitals' middle is on.
+    pub(crate) middle: f32,
     pub(crate) alpha: std::sync::Arc<[u8]>,
 }
 
-/// `text` in the system's proportional type, `px` pixels high, `spacing`
-/// pixels more between characters. `None` without a system font.
-pub(super) fn rasterize_line(text: &str, px: u32, weight: super::scene::Weight, spacing: i32) -> Option<Mask> {
+/// `text` in the overlay's own type (the system's where that has no glyph),
+/// `px` pixels high. `None` off Windows, or if GDI fails.
+pub(super) fn rasterize_line(text: &str, px: u32, weight: super::scene::Weight) -> Option<Mask> {
     #[cfg(windows)]
     {
-        windows_gdi::line(text, px, weight, spacing)
+        windows_gdi::line(text, px, weight)
     }
     #[cfg(not(windows))]
     {
-        let _ = (text, px, weight, spacing);
+        let _ = (text, px, weight);
         None
     }
 }
@@ -249,6 +255,23 @@ mod windows_gdi {
         cy: i32,
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct TextMetric {
+        height: i32,
+        ascent: i32,
+        descent: i32,
+        internal_leading: i32,
+        external_leading: i32,
+        average_width: i32,
+        max_width: i32,
+        weight: i32,
+        overhang: i32,
+        aspect: [i32; 2],
+        characters: [u16; 4],
+        style: [u8; 5],
+    }
+
     #[link(name = "gdi32")]
     unsafe extern "system" {
         fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
@@ -286,7 +309,9 @@ mod windows_gdi {
         fn GetTextExtentPoint32W(hdc: *mut c_void, text: *const u16, count: i32, size: *mut GdiSize) -> i32;
         fn GetTextFaceW(hdc: *mut c_void, count: i32, face: *mut u16) -> i32;
         fn GdiFlush() -> i32;
-        fn SetTextCharacterExtra(hdc: *mut c_void, extra: i32) -> i32;
+        fn AddFontMemResourceEx(font: *const c_void, size: u32, reserved: *mut c_void, count: *mut u32) -> *mut c_void;
+        fn GetGlyphIndicesW(hdc: *mut c_void, text: *const u16, count: i32, glyphs: *mut u16, flags: u32) -> u32;
+        fn GetTextMetricsW(hdc: *mut c_void, metrics: *mut TextMetric) -> i32;
     }
 
     const TRANSPARENT: i32 = 1;
@@ -447,28 +472,50 @@ mod windows_gdi {
         Some(alpha)
     }
 
-    type LineKey = (String, u32, super::super::scene::Weight, i32);
+    type LineKey = (String, u32, super::super::scene::Weight);
+
+    /// The overlay's own type (Barlow, SIL Open Font License 1.1:
+    /// `packaging/licenses/Barlow-OFL.txt`), private to this process.
+    static FONTS: [&[u8]; 4] = [
+        include_bytes!("../../assets/fonts/Barlow-Medium.ttf"),
+        include_bytes!("../../assets/fonts/Barlow-SemiBold.ttf"),
+        include_bytes!("../../assets/fonts/BarlowCondensed-BoldItalic.ttf"),
+        include_bytes!("../../assets/fonts/BarlowCondensed-ExtraBoldItalic.ttf"),
+    ];
+
+    fn add_fonts() {
+        static ADDED: OnceLock<()> = OnceLock::new();
+        ADDED.get_or_init(|| {
+            for font in FONTS {
+                let mut count = 0;
+                // SAFETY: the bytes are the program's own; GDI copies them.
+                let added = unsafe { AddFontMemResourceEx(font.as_ptr().cast(), font.len() as u32, std::ptr::null_mut(), &mut count) };
+                if added.is_null() || count == 0 {
+                    tracing::warn!("overlay: a font of ours was refused, the system's is used");
+                }
+            }
+        });
+    }
 
     /// [`super::rasterize_line`], cached (the panels repeat their words; the
     /// cache is emptied when the changing numbers have filled it).
-    pub(super) fn line(text: &str, px: u32, weight: super::super::scene::Weight, spacing: i32) -> Option<super::Mask> {
+    pub(super) fn line(text: &str, px: u32, weight: super::super::scene::Weight) -> Option<super::Mask> {
         use super::super::scene::Weight;
         static CACHE: OnceLock<Mutex<HashMap<LineKey, super::Mask>>> = OnceLock::new();
-        static FACES: OnceLock<[Vec<u16>; 2]> = OnceLock::new();
+        static SYSTEM: OnceLock<Vec<u16>> = OnceLock::new();
         let cache = CACHE.get_or_init(Default::default);
-        let key = (text.to_owned(), px, weight, spacing);
+        let key = (text.to_owned(), px, weight);
         if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Some(hit.clone());
         }
-        let [body, display] = FACES.get_or_init(|| {
-            [installed(&["Segoe UI Variable Text", "Segoe UI", "Tahoma"]), installed(&["Bahnschrift", "Segoe UI", "Tahoma"])]
-        });
-        let (face, heavy) = match weight {
-            Weight::Regular => (body, FW_NORMAL),
-            Weight::Semibold => (body, 600),
-            Weight::Bold => (body, 700),
-            Weight::Display => (display, 700),
+        add_fonts();
+        let (family, heavy, italic) = match weight {
+            Weight::Regular => ("Barlow Medium", 500, 0),
+            Weight::Semibold => ("Barlow SemiBold", 600, 0),
+            Weight::Bold => ("Barlow Condensed", 700, 1),
+            Weight::Display => ("Barlow Condensed ExtraBold", 800, 1),
         };
+        let face: Vec<u16> = family.encode_utf16().chain([0]).collect();
         let units: Vec<u16> = text.encode_utf16().collect();
         let count = i32::try_from(units.len()).ok()?;
         // SAFETY: the DC, the font and the DIB section are owned by this call
@@ -478,17 +525,35 @@ mod windows_gdi {
             if dc.is_null() {
                 return None;
             }
-            let font = CreateFontW(-(px as i32), 0, 0, 0, heavy, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr());
+            let make = |face: &[u16]| CreateFontW(-(px as i32), 0, 0, 0, heavy, italic, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr());
+            let mut font = make(&face);
             if font.is_null() {
                 DeleteDC(dc);
                 return None;
             }
             let old_font = SelectObject(dc, font);
-            SetTextCharacterExtra(dc, spacing);
+            // (Arrows, and scripts it does not cover, are the system's.)
+            let mut glyphs = vec![0u16; units.len()];
+            const MARK_MISSING: u32 = 1;
+            GetGlyphIndicesW(dc, units.as_ptr(), count, glyphs.as_mut_ptr(), MARK_MISSING);
+            if glyphs.contains(&0xFFFF) {
+                let system = make(SYSTEM.get_or_init(|| installed(&["Segoe UI", "Tahoma"])));
+                if !system.is_null() {
+                    SelectObject(dc, system);
+                    DeleteObject(font);
+                    font = system;
+                }
+            }
+            let mut metrics = TextMetric::default();
+            GetTextMetricsW(dc, &mut metrics);
             let mut extent = GdiSize { cx: 0, cy: 0 };
             GetTextExtentPoint32W(dc, units.as_ptr(), count, &mut extent);
-            // A pixel of room on each side for the antialiasing.
-            let (width, height) = ((extent.cx.max(0) as u32 + 2).min(8192), extent.cy.max(1) as u32);
+            // Room on each side for the antialiasing and the slant.
+            let lead = 1 + italic * px.div_ceil(4);
+            let advance = extent.cx.max(0) as u32;
+            let (width, height) = ((advance + 2 * lead).min(8192), extent.cy.max(1) as u32);
+            // Capitals are 0.7 of the size high, in these fonts as in Segoe UI.
+            let middle = metrics.ascent as f32 - 0.35 * px as f32;
             let info = BitmapInfo {
                 header: BitmapInfoHeader {
                     size: std::mem::size_of::<BitmapInfoHeader>() as u32,
@@ -513,12 +578,12 @@ mod windows_gdi {
                 std::ptr::write_bytes(bits.cast::<u32>(), 0, total);
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, 0x00FF_FFFF);
-                TextOutW(dc, 1, 0, units.as_ptr(), count);
+                TextOutW(dc, lead as i32, 0, units.as_ptr(), count);
                 GdiFlush();
                 let raw = std::slice::from_raw_parts(bits.cast::<u32>(), total);
                 let alpha = raw.iter().map(|&p| (((p >> 16 & 0xFF) + 2 * (p >> 8 & 0xFF) + (p & 0xFF)) / 4) as u8).collect();
                 SelectObject(dc, old_bmp);
-                super::Mask { width, height, alpha }
+                super::Mask { width, height, advance, lead, middle, alpha }
             });
             if !bmp.is_null() {
                 DeleteObject(bmp);

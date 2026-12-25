@@ -1306,6 +1306,41 @@ fn read_and_written(host: &crate::host::Host, format: DXGI_FORMAT) -> bool {
     may
 }
 
+/// Whether [`reduce`] can make smaller a frame's motion vectors and depth of these formats.
+pub(crate) fn reduces(vectors: &ID3D12Resource, depth: &ID3D12Resource) -> bool {
+    typed(format_of(vectors)).is_some() && depth_view(format_of(depth)).is_some() && Gpu::get().is_some()
+}
+
+/// Records the motion vectors and depth `from` (their part of `size` in use) into `to`, whole textures of `smaller`. All
+/// rest where a shader reads them. The vectors keep their values: their scale is the caller's to change.
+pub(crate) fn reduce(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    from: [&ID3D12Resource; 2],
+    size: [u32; 2],
+    to: [&ID3D12Resource; 2],
+    smaller: [u32; 2],
+    value: u64,
+    fence: &ID3D12Fence,
+) {
+    let Some(gpu) = Gpu::get() else { return };
+    let (npsr, uav) = (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    let c = constants(size, smaller, [1.0; 2], 0.0, 0.0, 0, 0, 0.0, 0.0);
+    // SAFETY: an open list of ours; live textures in the states named, our heap, pipeline and constants.
+    unsafe {
+        list.SetDescriptorHeaps(&[Some(gpu.heap.clone())]);
+        list.SetComputeRootSignature(&gpu.root);
+        list.SetPipelineState(&gpu.reduce);
+        list.SetComputeRoot32BitConstants(1, c.len() as u32, c.as_ptr().cast(), 0);
+        list.ResourceBarrier(&to.map(|t| transition(t, npsr, uav)));
+        for (from, to) in from.into_iter().zip(to) {
+            list.SetComputeRootDescriptorTable(0, gpu.views(host, [from; 5], to, value, Some(fence)));
+            list.Dispatch(smaller[0].div_ceil(8), smaller[1].div_ceil(8), 1);
+        }
+        list.ResourceBarrier(&to.map(|t| transition(t, uav, npsr)));
+    }
+}
+
 /// Whether a second context of FSR's is of use now: the 4x of the "Bogdy" generator.
 pub(crate) fn halves_wanted(each: u32) -> bool {
     each == 3 && config().own
@@ -1675,6 +1710,11 @@ Seen point_at(float2 q) {
     } else {
         dst[id.xy] = float4(s.m * 0.5 / to_out, 0.0, 0.0);
     }
+}
+// The motion vectors, or the depth, at a smaller size (`vsz`, of `osz`): both of the same texel, so that they agree.
+[numthreads(8, 8, 1)] void reduce(uint3 id : SV_DispatchThreadID) {
+    if (all(id.xy < vsz))
+        dst[id.xy] = src.Load(int3(min(uint2((float2(id.xy) + 0.5) * to_out), osz - 1u), 0));
 }
 // What goes out of the picture between the two frames: the newer one has nothing of it, no motion either, so FSR let it
 // fade or doubled it beside the edge. Where it goes is known by the camera: `back` is the older frame's to the newer
@@ -2446,7 +2486,7 @@ fn constants(
 
 /// A format a shader can read a texture of `format` in (typeless to its float
 /// kind); None for one our passes do not read.
-fn typed(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn typed(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     Some(match format {
         DXGI_FORMAT_R16G16_TYPELESS => DXGI_FORMAT_R16G16_FLOAT,
         DXGI_FORMAT_R32G32_TYPELESS => DXGI_FORMAT_R32G32_FLOAT,
@@ -2550,6 +2590,7 @@ struct Gpu {
     lens_solve: ID3D12PipelineState,
     wipe: ID3D12PipelineState,
     splat: ID3D12PipelineState,
+    reduce: ID3D12PipelineState,
     midway: ID3D12PipelineState,
     leaving: ID3D12PipelineState,
     left: ID3D12PipelineState,
@@ -2704,6 +2745,7 @@ impl Gpu {
         let wipe_code = crate::host::compile(source.as_ref(), s!("wipe"), s!("cs_5_1"))?;
         let splat_code = crate::host::compile(source.as_ref(), s!("splat"), s!("cs_5_1"))?;
         let midway_code = crate::host::compile(source.as_ref(), s!("midway"), s!("cs_5_1"))?;
+        let reduce_code = crate::host::compile(source.as_ref(), s!("reduce"), s!("cs_5_1"))?;
         let leaving_code = crate::host::compile(source.as_ref(), s!("leaving"), s!("cs_5_1"))?;
         let left_code = crate::host::compile(source.as_ref(), s!("left"), s!("cs_5_1"))?;
         let probe_code = crate::host::compile(source.as_ref(), s!("probe"), s!("cs_5_1"))?;
@@ -2762,6 +2804,7 @@ impl Gpu {
             let wipe = pso(&wipe_code)?;
             let splat = pso(&splat_code)?;
             let midway = pso(&midway_code)?;
+            let reduce = pso(&reduce_code)?;
             let leaving = pso(&leaving_code)?;
             let left = pso(&left_code)?;
             let probe = pso(&probe_code)?;
@@ -2839,6 +2882,7 @@ impl Gpu {
                 wipe,
                 splat,
                 midway,
+                reduce,
                 leaving,
                 left,
                 grids: [const { Mutex::new(Vec::new()) }; 5],
@@ -3581,17 +3625,69 @@ mod tests {
                 let (earlier, kept) = (texture("older", rest), texture("newer", npsr));
                 let (vectors, depth, depth_before) = (texture("vectors", npsr), texture("depth", npsr), texture("depth_before", npsr));
                 let generated = ["quarter", "half", "three_quarters"].map(|n| texture(n, rest));
+                // (`FG_SMALL=1920x1080`: made at that size, as for a window smaller than the picture.)
+                let small = std::env::var("FG_SMALL").ok().and_then(|v| {
+                    let (w, h) = v.split_once('x')?;
+                    Some([w.parse::<u32>().ok()?, h.parse::<u32>().ok()?])
+                });
+                let least = small.map_or(render, |s| [render[0].min(s[0]), render[1].min(s[1])]);
+                let per = [0, 1].map(|k| f64::from(least[k]) / f64::from(render[k]));
+                let of_render = |name| {
+                    let v = pair(name);
+                    [v[0] * per[0], v[1] * per[1]]
+                };
+                let (earlier, kept, vectors, depth, depth_before, generated) = if let Some(small) = small {
+                    let like = |size: [u32; 2], format, flags| {
+                        let desc = D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: u64::from(size[0]), Height: size[1], DepthOrArraySize: 1,
+                            MipLevels: 1, Format: format, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Flags: flags, ..Default::default()
+                        };
+                        crate::dlssfg::texture(&desc, npsr).unwrap()
+                    };
+                    // (A target view is found by its texture's address, which one of the frame before may have had.)
+                    crate::host::invalidate_target_views();
+                    let (target, read) = (D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                    let format = format_of(&kept);
+                    let picture = |from: &ID3D12Resource, is, then| {
+                        let to = like(small, format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+                        run(&|list| {
+                            list.ResourceBarrier(&[transition(from, is, read), transition(&to, npsr, target)]);
+                            assert!(crate::planes::resize(host, list, from, &to, small, format));
+                            list.ResourceBarrier(&[transition(&to, target, then)]);
+                        });
+                        to
+                    };
+                    let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+                    let inputs = |depth: &ID3D12Resource| {
+                        let to = [like(least, typed(format_of(&vectors)).unwrap(), uav), like(least, DXGI_FORMAT_R32_FLOAT, uav)];
+                        run(&|list| reduce(host, list, [&vectors, depth], render, [&to[0], &to[1]], least, 0, &fence));
+                        to
+                    };
+                    let ([v, d], [_, before]) = (inputs(&depth), inputs(&depth_before));
+                    let made = [0; 3].map(|_| {
+                        let t = like(small, format, uav);
+                        run(&|list| list.ResourceBarrier(&[transition(&t, npsr, rest)]));
+                        t
+                    });
+                    let both = (picture(&earlier, rest, rest), picture(&kept, npsr, npsr));
+                    size = small;
+                    (both.0, both.1, v, d, before, made)
+                } else {
+                    (earlier, kept, vectors, depth, depth_before, generated)
+                };
+                let vectors_size = if small.is_some() { least } else { pair("vectors_size").map(|v| v as u32) };
+                let render = least;
                 let fov = numbers("fov", 1)[0];
                 let camera = |to_world| crate::dlssfg::View::for_test(to_world, fov, f64::from(size[0]) / f64::from(size[1]));
                 let frame = Frame { plan: plan_for(3, Mode::Own { ready: true }), slot: Some(0), value: 0, gpu: Some(gpu), fence: None };
                 let inputs = || Inputs {
                         kept: &kept, earlier: Some(&earlier), generated: &generated, rest, hudless: None,
                         vectors: &vectors,
-                        vectors_size: pair("vectors_size").map(|v| v as u32),
-                        vectors_scale: pair("vectors_scale").map(|v| v as f32),
+                        vectors_size,
+                        vectors_scale: of_render("vectors_scale").map(|v| v as f32),
                         depth: Some((&depth, render, after("inverted").starts_with("true"))),
                         depth_before: Some(&depth_before),
-                        jitter: [pair("jitter"), pair("jitter_before")].map(|j| j.map(|v| v as f32)),
+                        jitter: [of_render("jitter"), of_render("jitter_before")].map(|j| j.map(|v| v as f32)),
                         back: Some(camera(view("view")).back_to(&camera(view("view_before")), pair("planes"))),
                         forth: Some(camera(view("view_before")).back_to(&camera(view("view")), pair("planes"))),
                 };
@@ -3623,8 +3719,8 @@ mod tests {
                     let [right, up, forward, position] = axes(&now);
                     let given = crate::fsrfg::Frame {
                         swap_chain: std::ptr::null_mut(), depth: &depth, vectors: &vectors, picture: &kept, output: None, extra_outputs: &[],
-                        size, rect: [0, 0, size[0] as i32, size[1] as i32], format, render, jitter: pair("jitter").map(|v| v as f32),
-                        vectors_scale: pair("vectors_scale").map(|v| v as f32), planes: pair("planes").map(|v| v as f32),
+                        size, rect: [0, 0, size[0] as i32, size[1] as i32], format, render, jitter: of_render("jitter").map(|v| v as f32),
+                        vectors_scale: of_render("vectors_scale").map(|v| v as f32), planes: pair("planes").map(|v| v as f32),
                         fov: fov as f32, frame_ms: numbers("frame_ms", 1)[0] as f32, reset: false, position, up, right, forward, hudless: None,
                     };
                     // (Each time from the older picture: the same frame again is no next frame. The last time it has been

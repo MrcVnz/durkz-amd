@@ -22,7 +22,7 @@ It is not a port made from the game's source and not a recompilation: the game's
 | Ultrawide | Not tested here | |
 | Intel XeSS and XeSS frame generation | Not tested here | Needs Intel's DLLs |
 | Keyboard and mouse, Xbox pad, DualSense | Included from upstream | Keys can be changed in the F10 menu |
-| F10 settings menu and F9 performance panel | Working | English, Spanish and French |
+| F10 settings menu and F9 performance panel | Working | English by default; Spanish, French and Portuguese in the F10 menu |
 | Linux under Proton | Experimental | Never confirmed to start, see `linux/README.md` |
 
 ## What is different from VIctory Bogdy

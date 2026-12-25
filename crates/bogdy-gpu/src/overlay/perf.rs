@@ -301,6 +301,8 @@ fn cpu_percent() -> Option<CpuPercentages> {
 
 pub(crate) use sampler::frame;
 pub(super) use sampler::{drawn, off_present};
+#[cfg(test)]
+pub(super) use sampler::sample_panel;
 
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Uses
 /// `select_nth_unstable_by` for the mean duration of the slowest fraction.
@@ -344,7 +346,7 @@ mod sampler {
     use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
 
-    use super::super::scene::{Align, Paint, Part, Rgb, Weight, area};
+    use super::super::scene::{Align, Item, LEAN, Paint, Part, Rgb, Weight, area, part, text_width};
     use super::super::theme::neon;
     use super::super::{Content, CornerOutput, Place as OverlayPlace, Prepared, Scene, mark_shown, prepare_corner};
     use crate::hostmem::{Place, Pool};
@@ -613,12 +615,12 @@ mod sampler {
         match pool {
             Pool::Streamed => neon::ACCENT,
             Pool::Textures => neon::ACTIVE,
-            Pool::Copies => neon::MINT,
-            Pool::FedHeap => neon::STEEL,
-            Pool::Geometry => neon::STEEL_DEEP,
-            Pool::RayTracing => neon::RED,
+            Pool::Copies => neon::POOL_COPIES,
+            Pool::FedHeap => neon::POOL_FED_HEAP,
+            Pool::Geometry => neon::POOL_GEOMETRY,
+            Pool::RayTracing => neon::POOL_RAY_TRACING,
             Pool::Bind => neon::POOL_BIND,
-            Pool::FrameGen => neon::POOL_FRAME_GEN,
+            Pool::FrameGen => neon::IVORY,
             Pool::Sharpen => neon::POOL_SHARPEN,
             Pool::RayReconstruction => neon::POOL_RAY_RECONSTRUCTION,
             Pool::Upload => neon::POOL_UPLOAD,
@@ -674,7 +676,7 @@ mod sampler {
         let named: u64 = parts.iter().map(|p| p.1).sum();
         let unnamed = used.saturating_sub(named);
         if unnamed > 0 {
-            parts.push((tr("perf.unnamed", "other"), unnamed, neon::LINE));
+            parts.push((tr("perf.unnamed", "other"), unnamed, neon::POOL_OTHER));
         }
         parts.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
         let mut small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
@@ -683,7 +685,7 @@ mod sampler {
             small += parts.split_off(MOST_POOLS - 1).iter().map(|p| p.1).sum::<u64>();
         }
         if small > 0 {
-            parts.push((tr("perf.smaller", "smaller ones"), small, neon::DIM));
+            parts.push((tr("perf.smaller", "smaller"), small, neon::LINE));
         }
         parts
     }
@@ -693,7 +695,7 @@ mod sampler {
         let mut parts: Vec<(&'static str, u64, Rgb)> =
             a.largest(Place::Card).into_iter().map(|(p, bytes)| (pool_label(p), bytes, colour(p))).collect();
         if a.free[Place::Card as usize] > 0 {
-            parts.push((tr("perf.free", "heaps' free space"), a.free[Place::Card as usize], neon::POOL_FREE));
+            parts.push((tr("perf.free", "free heap"), a.free[Place::Card as usize], neon::POOL_FREE));
         }
         pool_parts(parts, used)
     }
@@ -710,6 +712,8 @@ mod sampler {
         generating: Option<String>,
         /// Render width and height, then output width and height.
         sizes: Option<[u32; 4]>,
+        /// The upscaler and its version.
+        upscaler: Option<String>,
         /// The graph's bars: height (0 to 1) and whether it is a hitch.
         bars: Vec<(f32, bool)>,
         /// The graph's top, milliseconds.
@@ -728,153 +732,199 @@ mod sampler {
         extra: Vec<(&'static str, String, Rgb)>,
     }
 
-    const WIDTH: f32 = 420.0;
-    const PAD: f32 = 18.0;
-    const INNER: f32 = WIDTH - 2.0 * PAD;
+    /// The panel stands at the right edge of the screen, its words between
+    /// [`LEFT`] and [`RIGHT`]; what is left of them is the ground's fade.
+    const WIDTH: f32 = 500.0;
+    const LEFT: f32 = 160.0;
+    const RIGHT: f32 = WIDTH - 29.0;
+    const INNER: f32 = RIGHT - LEFT;
+    const TOP: f32 = 24.0;
+    /// The small print.
+    const SMALL: f32 = 15.5;
+    const HOT: Paint = Paint::Horizontal(neon::ACCENT, neon::ACTIVE);
 
-    fn card(scene: &mut Scene, y: f32, h: f32) {
-        let a = area(10.0, y, WIDTH - 20.0, h);
-        scene.rect(a, 4.0, Paint::Solid(neon::CARD));
-        scene.border(a, 4.0, neon::LINE, 1.0);
+    /// `text` with its first letter large.
+    fn titled(text: &str) -> String {
+        let mut letters = text.chars();
+        letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
     }
 
-    fn meter(scene: &mut Scene, y: f32, label: &str, value: String, share: f32, from: Rgb, to: Rgb) {
-        scene.text(PAD + 4.0, y, label, 15.0, Weight::Semibold, neon::DIM, Align::Left);
-        scene.text(WIDTH - PAD - 4.0, y, value, 15.0, Weight::Semibold, neon::IVORY, Align::Right);
-        scene.rect(area(PAD + 4.0, y + 12.0, INNER - 8.0, 5.0), 2.5, Paint::Solid(neon::LINE));
-        let w = (INNER - 8.0) * share.clamp(0.0, 1.0);
+    /// A label at the left and its figure at the right, centred on `y`.
+    fn figure(s: &mut Scene, y: f32, label: &str, value: &str, colour: Rgb) {
+        s.text(RIGHT, y, value, SMALL, Weight::Semibold, colour, Align::Right);
+        let room = INNER - text_width(value, SMALL, Weight::Semibold) - 10.0;
+        s.text_max(LEFT, y, titled(label), SMALL, Weight::Semibold, neon::IVORY, room);
+    }
+
+    /// A thin leaning track, filled to `share`.
+    fn track(s: &mut Scene, y: f32, h: f32, share: f32, paint: Paint) {
+        s.slab(area(LEFT + 1.0, y, INNER - 2.0, h), Paint::Solid(neon::IVORY), 0.22);
+        let w = (INNER - 2.0) * share.clamp(0.0, 1.0);
         if w >= 1.0 {
-            scene.rect(area(PAD + 4.0, y + 12.0, w, 5.0), 2.5, Paint::Horizontal(from, to));
+            s.slab(area(LEFT + 1.0, y, w, h), paint, 1.0);
+        }
+    }
+
+    fn rate_text(ms: f32) -> String {
+        format!("{:.0} FPS  {ms:.0} ms", 1000.0 / ms.max(0.001))
+    }
+
+    fn sizes_parts(r: &Readout) -> Vec<Part> {
+        let word = |text: String| part(text, SMALL, Weight::Semibold, neon::IVORY);
+        r.sizes.map_or_else(Vec::new, |[rw, rh, ow, oh]| {
+            vec![word(format!("{rw}x{rh}")), word("\u{2192}".into()), word(format!("{ow}x{oh}"))]
+        })
+    }
+
+    /// The rate the player sees, large, from `left` on or ending before what
+    /// stands beside it; what generates it and the title's own rate at the right.
+    fn headline(s: &mut Scene, r: &Readout, size: f32, large_left: bool) {
+        let big = match (r.shown, r.rate) {
+            (Some(shown), _) => format!("{shown:.0}"),
+            (None, Some((rate, _))) => format!("{rate:.0}"),
+            (None, None) => "-".into(),
+        };
+        let own = match r.rate {
+            Some((rate, ms)) if r.shown.is_some() => format!("{rate:.0} FPS  {ms:.1} ms"),
+            Some((_, ms)) => format!("FPS  {ms:.1} ms"),
+            None => "FPS".into(),
+        };
+        let tag = r.shown.map(|_| match &r.generating {
+            // (Why it is 2x now, in brackets, is for the F10 menu: there is no room for it here.)
+            Some(how) => {
+                let how = how.split(" (").next().unwrap_or(how);
+                let (times, by) = how.split_once(' ').unwrap_or(("", how));
+                format!("{times} {}", by.to_uppercase()).trim().to_owned()
+            }
+            None => tr("perf.generated", "with frame gen").to_uppercase(),
+        });
+        let own_size = size * 0.285;
+        let own_wide = text_width(&own, own_size, Weight::Display);
+        let tag_size = size * 0.18;
+        let tag_wide = tag.as_ref().map_or(0.0, |tag| text_width(tag, tag_size, Weight::Display) + 22.0);
+        let beside = own_wide.max(tag_wide);
+        let middle = TOP + size * 0.385;
+        let bottom = middle + size * 0.35;
+        // Its foot on the large figure's foot, the tag's head on its head.
+        s.text(RIGHT, bottom - own_size * 0.35, own, own_size, Weight::Display, neon::IVORY, Align::Right);
+        if let Some(tag) = tag {
+            let h = size * 0.255;
+            let a = area(RIGHT - tag_wide - LEAN * h / 2.0, middle - size * 0.35, tag_wide, h);
+            s.slab(a, HOT, 1.0);
+            s.text(a.x + a.w / 2.0, a.y + h / 2.0, tag, tag_size, Weight::Display, neon::IVORY, Align::Center);
+        }
+        let room = INNER - beside - 14.0;
+        if large_left {
+            s.text_fit(LEFT, middle, big, size, Weight::Display, neon::IVORY, Align::Left, room);
+        } else {
+            s.text_fit(RIGHT - beside - 14.0, middle, big, size, Weight::Display, neon::IVORY, Align::Right, room);
         }
     }
 
     /// The panel of `r`.
     pub(super) fn draw(r: &Readout) -> Scene {
         let mut s = Scene::new(WIDTH, 100.0);
-        // The wordmark.
-        s.logo(area(PAD - 4.0, 6.0, 34.0, 34.0));
-        s.flow(PAD + 36.0, 24.0, Align::Left, 8.0, vec![
-            Part::Text { text: "MORELARPVNZ".into(), size: 19.0, weight: Weight::Display, colour: neon::IVORY, spacing: 2.0 },
-            Part::Text { text: "AMD".into(), size: 19.0, weight: Weight::Display, colour: neon::ACCENT, spacing: 2.0 },
-        ]);
-        let mut y = 44.0;
-        // The frame rate, large.
-        card(&mut s, y, 92.0);
-        match r.rate {
-            Some((rate, ms)) => {
-                s.flow(PAD + 4.0, y + 38.0, Align::Left, 8.0, vec![
-                    Part::Text { text: format!("{rate:.0}"), size: 60.0, weight: Weight::Display, colour: neon::IVORY, spacing: 0.0 },
-                    Part::Text { text: "FPS".into(), size: 18.0, weight: Weight::Bold, colour: neon::ACCENT, spacing: 2.0 },
-                ]);
-                s.text(WIDTH - PAD - 4.0, y + 24.0, format!("{ms:.1} ms"), 22.0, Weight::Semibold, neon::STEEL, Align::Right);
-            }
-            None => s.text(PAD + 4.0, y + 38.0, "-  FPS", 40.0, Weight::Display, neon::DIM, Align::Left),
-        }
-        if let Some(shown) = r.shown {
-            s.flow(WIDTH - PAD - 4.0, y + 55.0, Align::Right, 0.0, vec![Part::Chip {
-                text: match &r.generating {
-                    // (Why it is 2x now, in brackets, is for the F10 menu: there is no room beside the rate.)
-                    Some(how) => format!("{} {shown:.0} FPS", how.split(" (").next().unwrap_or(how)),
-                    None => format!("{} {shown:.0} FPS", tr("perf.generated", "with frame gen")),
-                },
-                size: 13.0,
-                colour: neon::MINT,
-            }]);
-        }
-        if let Some([rw, rh, ow, oh]) = r.sizes {
-            s.text(PAD + 4.0, y + 77.0, format!("{}  {rw}x{rh}  >  {ow}x{oh}", tr("perf.render", "RENDER")), 14.0, Weight::Semibold, neon::TEXT, Align::Left);
-        }
-        y += 100.0;
-        let low_rows = |s: &mut Scene, y: f32, labels: &[(&str, Option<f32>, Rgb)]| {
-            let w = (WIDTH - 20.0 - 6.0 * (labels.len() as f32 - 1.0)) / labels.len() as f32;
-            for (i, &(label, ms, c)) in labels.iter().enumerate() {
-                let x = 10.0 + i as f32 * (w + 6.0);
-                let a = area(x, y, w, 56.0);
-                s.rect(a, 4.0, Paint::Solid(neon::CARD));
-                s.rect(area(x + 10.0, y, w - 20.0, 2.0), 1.0, Paint::Solid(c));
-                s.text(x + w / 2.0, y + 17.0, label, 13.0, Weight::Semibold, neon::DIM, Align::Center);
-                let value = ms.map_or_else(|| "-".to_owned(), |ms| format!("{:.0} fps  {ms:.0} ms", 1000.0 / ms.max(0.001)));
-                s.text(x + w / 2.0, y + 39.0, value, if labels.len() > 1 { 15.0 } else { 18.0 }, Weight::Bold, neon::IVORY, Align::Center);
-            }
-        };
-        let one = (tr("perf.low1", "1% low"), r.lows.map(|l| l[0]), neon::ACCENT);
+        let one = (tr("perf.low1", "1% low"), r.lows.map(|l| l[0]));
         if !r.full {
-            low_rows(&mut s, y, &[one]);
-            return framed(s, y + 56.0);
+            headline(&mut s, r, 76.0, false);
+            let y = TOP + 76.0;
+            let mut parts = sizes_parts(r);
+            let low = one.1.map_or_else(|| "-".into(), |ms| format!("{:.0}", 1000.0 / ms.max(0.001)));
+            parts.push(part(format!("{}{} {low}", if parts.is_empty() { "" } else { "   " }, one.0), SMALL, Weight::Semibold, neon::IVORY));
+            s.flow(RIGHT, y, Align::Right, 5.0, parts);
+            return grounded(s, y + 10.0);
         }
-        // The frames' times, a bar each; a hitch in amber.
-        card(&mut s, y, 80.0);
-        let step = INNER / GRAPH as f32;
+        headline(&mut s, r, 99.0, true);
+        let mut y = TOP + 95.0;
+        s.flow(LEFT, y, Align::Left, 5.0, sizes_parts(r));
+        if let Some(upscaler) = &r.upscaler {
+            s.text(RIGHT, y, upscaler.as_str(), SMALL, Weight::Semibold, neon::IVORY, Align::Right);
+        }
+        // The frames' times, a bar each; a hitch in the hot colours. The line
+        // is where a frame at 30 fps reaches.
+        const TALL: f32 = 52.0;
         let base = y + 72.0;
-        // Where a frame at 30 fps reaches.
-        let line = base - 62.0 * (1000.0 / 30.0 / r.top_ms.max(1.0)).min(1.0);
-        s.rect(area(PAD, line, INNER, 1.0), 0.0, Paint::Solid(neon::LINE));
-        s.text(WIDTH - PAD, line + 8.0, "33 ms", 11.0, Weight::Regular, neon::DIM, Align::Right);
-        let start = WIDTH - PAD - step * r.bars.len() as f32;
+        let step = INNER / GRAPH as f32;
+        let line = base - TALL * (1000.0 / 30.0 / r.top_ms.max(1.0)).min(1.0);
+        let start = RIGHT - step * r.bars.len() as f32;
         for (i, &(tall, hitch)) in r.bars.iter().enumerate() {
-            let h = (tall * 62.0).max(1.0);
-            let paint = if hitch { Paint::Solid(neon::AMBER) } else { Paint::Vertical(neon::STEEL, neon::STEEL_DEEP) };
-            s.rect(area(start + i as f32 * step, base - h, (step * 0.7).max(1.0), h), 0.0, paint);
+            let h = (tall * TALL).max(1.0);
+            let paint = if hitch { Paint::Vertical(neon::ACTIVE, neon::ACCENT) } else { Paint::Solid(neon::IVORY) };
+            s.rect(area(start + i as f32 * step, base - h, step * 0.62, h), paint, if hitch { 1.0 } else { 0.78 });
         }
-        y += 86.0;
-        low_rows(&mut s, y, &[
+        s.rect(area(LEFT, line, INNER, 1.0), Paint::Solid(neon::IVORY), 0.45);
+        s.text(RIGHT, line - 8.0, "33 ms", 13.5, Weight::Semibold, neon::IVORY, Align::Right);
+        y = base + 8.0;
+        let lows = [
             one,
-            (tr("perf.low01", "0.1% low"), r.lows.map(|l| l[1]), neon::ACTIVE),
-            (tr("perf.longest", "longest"), r.lows.map(|l| l[2]), neon::STEEL_DEEP),
-        ]);
-        y += 62.0;
+            (tr("perf.low01", "0.1% low"), r.lows.map(|l| l[1])),
+            (tr("perf.longest", "longest"), r.lows.map(|l| l[2])),
+        ];
+        const SLAB: f32 = 41.0;
+        let lean = LEAN * SLAB / 2.0;
+        let w = (INNER - 2.0 * lean - 12.0) / 3.0;
+        for (i, (label, ms)) in lows.into_iter().enumerate() {
+            let a = area(LEFT + lean + i as f32 * (w + 6.0), y, w, SLAB);
+            s.slab(a, Paint::Solid(neon::GROUND), 0.62);
+            let middle = a.x + a.w / 2.0;
+            s.text_fit(middle, y + 12.0, label, 14.5, Weight::Semibold, neon::IVORY, Align::Center, w - 10.0);
+            s.text_fit(middle, y + 30.0, ms.map_or_else(|| "-".into(), rate_text), 17.5, Weight::Display, neon::IVORY, Align::Center, w - 10.0);
+        }
+        y += SLAB + 17.0;
         // Processors.
         let mut meters: Vec<(&str, String, f32, bool)> = Vec::new();
         if let Some((busy, copied)) = r.gpu {
-            meters.push(("GPU", format!("{busy:.0}%   {copied:.0} MB/frame"), busy / 100.0, false));
+            let copied = bogdy_core::i18n::format("perf.copied", &[&format_args!("{copied:.0}")]);
+            meters.push(("GPU", format!("{busy:.0}%   {copied}"), busy / 100.0, false));
         }
         if let Some((own, pc, busiest)) = r.cpu {
-            meters.push(("CPU", format!("{own:.0}%   PC {pc:.0}%"), pc / 100.0, pc >= 90.0));
+            let whole = bogdy_core::i18n::format("perf.whole_pc", &[&format_args!("{pc:.0}")]);
+            meters.push(("CPU", format!("{own:.0}%   {whole}"), pc / 100.0, pc >= 90.0));
             if let Some(b) = busiest {
                 meters.push((tr("perf.busiest", "busiest thread"), format!("{b:.0}%"), b / 100.0, b >= 90.0));
             }
         }
-        if !meters.is_empty() {
-            card(&mut s, y, 10.0 + 32.0 * meters.len() as f32);
-            let mut at = y + 17.0;
-            for (label, value, share, hot) in meters {
-                let (from, to) = if hot { (neon::AMBER, neon::RED) } else { (neon::STEEL_DEEP, neon::STEEL) };
-                meter(&mut s, at, label, value, share, from, to);
-                at += 32.0;
-            }
-            y += 16.0 + 32.0 * ((r.gpu.is_some() as u8 + r.cpu.map_or(0, |c| 1 + c.2.is_some() as u8)) as f32);
+        for (label, value, share, hot) in meters {
+            figure(&mut s, y, label, &value, neon::IVORY);
+            track(&mut s, y + 10.0, 6.0, share, if hot { HOT } else { Paint::Solid(neon::IVORY) });
+            y += 32.0;
         }
         // Memory: the card's by pools, the process's, and what is shared.
         if let Some(v) = &r.vram {
-            let lines = v.parts.len().div_ceil(2) as f32;
-            let h = 76.0 + 19.0 * lines;
-            card(&mut s, y, h);
+            y += 3.0;
             let (text, over) = vram_text(v.used, v.target, v.budget);
-            s.text(PAD + 4.0, y + 17.0, "VRAM", 15.0, Weight::Bold, neon::ACCENT, Align::Left);
-            s.text(WIDTH - PAD - 4.0, y + 17.0, text, 15.0, Weight::Semibold, if over { neon::RED } else { neon::IVORY }, Align::Right);
+            s.text(LEFT, y, "VRAM", 22.5, Weight::Display, neon::IVORY, Align::Left);
+            s.text(RIGHT, y, text.to_uppercase(), 22.5, Weight::Display, if over { neon::RED } else { neon::IVORY }, Align::Right);
             let scale = v.budget.max(v.used).max(1) as f32;
-            let bar = area(PAD + 4.0, y + 31.0, INNER - 8.0, 9.0);
-            s.rect(bar, 4.0, Paint::Solid(neon::LINE));
+            let bar = area(LEFT + 1.0, y + 14.0, INNER - 2.0, 10.0);
+            s.slab(bar, Paint::Solid(neon::IVORY), 0.22);
             let mut x = bar.x;
             for &(_, bytes, c) in &v.parts {
                 let w = (bytes as f32 / scale * bar.w).min(bar.x + bar.w - x);
                 if w > 0.3 {
-                    s.rect(area(x, bar.y, w, bar.h), 0.0, Paint::Solid(c));
+                    s.slab(area(x, bar.y, w, bar.h), Paint::Solid(c), 1.0);
                     x += w;
                 }
             }
-            let mark = bar.x + (v.budget as f32 / scale).min(1.0) * bar.w - 1.0;
-            s.rect(area(mark, bar.y - 3.0, 2.0, bar.h + 6.0), 0.0, Paint::Solid(neon::IVORY));
-            s.text(PAD + 4.0, y + 54.0, format!("{} {:.1} GB", tr("perf.budget", "DXGI budget"), gb(v.budget)), 13.0, Weight::Regular, neon::DIM, Align::Left);
-            s.text(WIDTH - PAD - 4.0, y + 54.0, format!("RAM {:.1} GB", gb(r.ram)), 13.0, Weight::Semibold, neon::TEXT, Align::Right);
+            let mark = bar.x + (v.target.unwrap_or(v.budget) as f32 / scale).min(1.0) * bar.w;
+            s.slab(area(mark - 1.0, bar.y - 4.0, 2.0, bar.h + 8.0), Paint::Solid(neon::IVORY), 1.0);
+            y += 39.0;
+            figure(&mut s, y, &format!("{} {:.1} GB", tr("perf.budget", "DXGI budget"), gb(v.budget)), &format!("RAM {:.1} GB", gb(r.ram)), neon::IVORY);
+            y += 19.0;
+            const APART: f32 = 20.0;
+            let half = (INNER - APART) / 2.0;
             for (i, &(name, bytes, c)) in v.parts.iter().enumerate() {
-                let x = PAD + 4.0 + (i % 2) as f32 * (INNER / 2.0);
-                let row = y + 74.0 + 19.0 * (i / 2) as f32;
-                s.rect(area(x, row - 4.0, 8.0, 8.0), 4.0, Paint::Solid(c));
-                s.text_max(x + 13.0, row, name, 13.0, Weight::Regular, neon::TEXT, 112.0);
-                s.text(x + INNER / 2.0 - 14.0, row, size(bytes), 13.0, Weight::Semibold, neon::DIM, Align::Right);
+                let x = LEFT + (i % 2) as f32 * (half + APART);
+                let row = y + 18.0 * (i / 2) as f32;
+                let value = size(bytes);
+                s.slab(area(x + 1.0, row - 3.5, 7.0, 7.0), Paint::Solid(c), 1.0);
+                s.text(x + half, row, value.as_str(), 14.5, Weight::Semibold, neon::IVORY, Align::Right);
+                let room = half - 14.0 - text_width(&value, 14.5, Weight::Semibold) - 6.0;
+                s.text_max(x + 14.0, row, name, 14.5, Weight::Semibold, neon::IVORY, room);
             }
-            y += h + 6.0;
+            y += 18.0 * v.parts.len().div_ceil(2) as f32 + 1.0;
+            s.rect(area(LEFT, y - 6.0, INNER, 1.0), Paint::Solid(neon::IVORY), 0.3);
+            y += 9.0;
         }
         // The rest, one line each.
         let mut rows = r.extra.clone();
@@ -885,26 +935,19 @@ mod sampler {
         if r.vram.is_none() {
             rows.insert(0, ("RAM", format!("{:.1} GB", gb(r.ram)), neon::IVORY));
         }
-        if !rows.is_empty() {
-            let h = 12.0 + 22.0 * rows.len() as f32;
-            card(&mut s, y, h);
-            for (i, (label, value, c)) in rows.into_iter().enumerate() {
-                let row = y + 17.0 + 22.0 * i as f32;
-                s.text(PAD + 4.0, row, label, 14.0, Weight::Regular, neon::DIM, Align::Left);
-                s.text(WIDTH - PAD - 4.0, row, value, 14.0, Weight::Semibold, c, Align::Right);
-            }
-            y += h;
+        for (label, value, c) in rows {
+            figure(&mut s, y, label, &value, c);
+            y += 19.0;
         }
-        framed(s, y)
+        grounded(s, y - 9.0)
     }
 
-    /// The scene `body` ending at `bottom`, with its ground and accent edge.
-    fn framed(body: Scene, bottom: f32) -> Scene {
-        let mut s = Scene::new(WIDTH, (bottom + 10.0).ceil());
-        let all = area(0.0, 0.0, s.width, s.height);
-        s.rect(all, 0.0, Paint::Vertical(neon::GROUND_TOP, neon::GROUND));
-        s.border(all, 0.0, neon::LINE, 1.0);
-        s.rect(area(0.0, 0.0, 3.0, s.height), 0.0, Paint::Vertical(neon::ACCENT, neon::ACTIVE));
+    /// `body`, its last line ending at `bottom`, over its ground: dark at the
+    /// screen's edge, gone before the panel's left and bottom edges.
+    fn grounded(body: Scene, bottom: f32) -> Scene {
+        // (The ground's last fifth fades.)
+        let mut s = Scene::new(WIDTH, (bottom * 1.25 + 8.0).ceil());
+        s.items.push(Item::Shade { area: area(0.0, 0.0, s.width, s.height), colour: neon::GROUND, alpha: 0.86 });
         s.items.extend(body.items);
         s
     }
@@ -940,6 +983,7 @@ mod sampler {
                     .then(crate::fgmulti::shown_label),
                 shown,
                 sizes: crate::dlss::dispatch_sizes(),
+                upscaler: crate::fsr::running().map(|version| format!("FSR {version}")),
                 lows: super::frame_lows(self.minute.iter().copied()),
                 ..Readout::default()
             };
@@ -969,7 +1013,7 @@ mod sampler {
             // Made after the start's queue drained: all, and those a title
             // thread waited for.
             if let Some((in_play, by_title)) = crate::pipeline::made_in_play() {
-                let c = if in_play == 0 { neon::MINT } else { neon::AMBER };
+                let c = if in_play == 0 { neon::IVORY } else { neon::AMBER };
                 r.extra.push((
                     tr("perf.in_play", "made in play"),
                     bogdy_core::i18n::format("perf.in_play_detail", &[&in_play, &by_title]),
@@ -989,6 +1033,11 @@ mod sampler {
         fn panel(&self) -> Scene {
             draw(&self.readout())
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::overlay) fn sample_panel() -> Scene {
+        draw(&tests::sample(true))
     }
 
     #[cfg(test)]
@@ -1028,18 +1077,18 @@ mod sampler {
             s.minute = VecDeque::from([20.0, 30.0]);
             s.times.clone_from(&s.minute);
             assert_eq!(s.readout().rate.unwrap().0.round(), 40.0);
-            assert!(s.panel().texts().contains("MORELARPVNZ"));
+            assert!(s.panel().texts().contains("40"));
         }
 
-        /// The panel with made-up figures, written to `BOGDY_UI_SNAPSHOT`.
-        #[test]
-        fn snapshot_of_the_performance_panel() {
-            let readout = |full| Readout {
+        /// Made-up figures.
+        pub(super) fn sample(full: bool) -> Readout {
+            Readout {
                 full,
                 rate: Some((158.4, 17.1)),
                 shown: Some(236.0),
                 generating: Some(if full { "4x Experimental" } else { "2x FSR (Experimental, base under 30 fps)" }.into()),
                 sizes: Some([1707, 960, 2560, 1440]),
+                upscaler: Some("FSR 4.1.0".into()),
                 bars: (0..GRAPH).map(|i| if i % 37 == 36 { (0.92, true) } else { (0.42 + (i * 13 % 17) as f32 * 0.008, false) }).collect(),
                 top_ms: 40.0,
                 lows: Some([24.0, 31.0, 38.0]),
@@ -1054,16 +1103,25 @@ mod sampler {
                         [Pool::Streamed, Pool::Textures, Pool::Geometry, Pool::RayTracing, Pool::Copies, Pool::FrameGen]
                             .into_iter()
                             .enumerate()
-                            .map(|(i, p)| (p.name(), (4u64 << 30) >> i.min(4), colour(p)))
+                            .map(|(i, p)| (pool_label(p), (4u64 << 30) >> i.min(4), colour(p)))
                             .collect(),
                         11 << 30,
                     ),
                 }),
-                shared: None,
-                extra: vec![("pipelines", "4821".into(), neon::IVORY), ("made in play", "0 (0 waited)".into(), neon::MINT)],
-            };
+                shared: Some((600 << 20, 15 << 29)),
+                extra: vec![
+                    ("pipelines", "4821".into(), neon::IVORY),
+                    ("made in play", "0 (0 waited)".into(), neon::IVORY),
+                    ("compiling", "3 now, 5 queued".into(), neon::AMBER),
+                ],
+            }
+        }
+
+        /// The panel with made-up figures, written to `BOGDY_UI_SNAPSHOT`.
+        #[test]
+        fn snapshot_of_the_performance_panel() {
             for full in [false, true] {
-                let scene = draw(&readout(full));
+                let scene = draw(&sample(full));
                 assert!(scene.height < 900.0, "{}", scene.height);
                 if let Ok(dir) = std::env::var("BOGDY_UI_SNAPSHOT") {
                     let name = if full { "f9-full.png" } else { "f9-simple.png" };
@@ -1139,21 +1197,26 @@ mod sampler {
         }
 
         #[test]
-        fn every_pool_has_a_catalog_label_equal_to_its_log_name() {
+        fn every_pool_has_a_catalog_label() {
             for pool in crate::hostmem::POOLS {
-                assert_eq!(bogdy_core::i18n::lookup(pool_key(pool)), Some(pool.name()), "{pool:?}");
+                assert!(bogdy_core::i18n::lookup(pool_key(pool)).is_some(), "{pool:?}");
             }
         }
 
         #[test]
-        fn pool_labels_fit_in_twenty_characters_in_every_catalog() {
-            let catalogs = [("en", include_str!("../../../../locales/en.json")), ("es", include_str!("../../../../locales/es.json"))];
+        fn pool_labels_fit_their_column_in_every_catalog() {
+            let catalogs = [
+                ("en", include_str!("../../../../locales/en.json")),
+                ("es", include_str!("../../../../locales/es.json")),
+                ("fr", include_str!("../../../../locales/fr.json")),
+                ("pt-BR", include_str!("../../../../locales/pt-BR.json")),
+            ];
             for (tag, json) in catalogs {
                 let labels: Vec<&str> =
                     json.lines().filter_map(|l| l.trim().strip_prefix("\"pool.")).map(|l| l.split('"').nth(2).unwrap()).collect();
                 assert!(labels.len() >= 13, "{tag}: {labels:?}");
                 for label in labels {
-                    assert!(label.chars().count() <= 20, "{tag}: {label:?}");
+                    assert!(text_width(label, 14.5, Weight::Semibold) <= 78.0, "{tag}: {label:?}");
                 }
             }
         }

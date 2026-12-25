@@ -1,35 +1,49 @@
 //! How the F10 menu looks: the layout (in the scene's logical units, the
 //! one the mouse is tested against too) and its drawing.
 
-use bogdy_gpu::overlay::scene::{Align, Area, Paint, Part, Rgb, Scene, Weight, area};
+use bogdy_gpu::overlay::scene::{Align, Area, Item, Paint, Rgb, Scene, Weight, area, part, text_width};
 use bogdy_gpu::overlay::neon;
 
-pub(super) const WIDTH: f32 = 1240.0;
-pub(super) const HEIGHT: f32 = 800.0;
+/// The scene stands at the left of a 1920 x 1080 screen; the F9 panel has
+/// what is right of it.
+const WIDTH: f32 = 1480.0;
+const HEIGHT: f32 = 1080.0;
+const LEFT: f32 = 96.0;
 /// Rows shown at once; the list scrolls past them.
-pub(super) const VISIBLE: usize = 9;
-const HEADER: f32 = 88.0;
-const SIDE: f32 = 256.0;
-const CATEGORY_AT: f32 = 106.0;
-const CATEGORY_PITCH: f32 = 46.0;
-const ROW_AT: f32 = 140.0;
-const ROW_PITCH: f32 = 46.0;
-const ROW_H: f32 = 42.0;
-const ROW_X: f32 = 270.0;
-const ROW_W: f32 = 946.0;
-/// The value's control: the left arrow, the value's middle, the right arrow.
-const ARROW_LEFT: f32 = 640.0;
-const VALUE: f32 = 858.0;
-const ARROW_RIGHT: f32 = 1040.0;
-const ARROW_W: f32 = 40.0;
+pub(super) const VISIBLE: usize = 8;
+const ROW_X: f32 = 690.0;
+const ROW_W: f32 = 740.0;
+const ROW_AT: f32 = 236.0;
+const ROW_H: f32 = 62.0;
+/// The selected row's height, and the space between rows.
+const CHOSEN_H: f32 = 90.0;
+const ROW_GAP: f32 = 8.0;
+/// Where a row's words start and end.
+const WORDS_LEFT: f32 = ROW_X + 40.0;
+const WORDS_RIGHT: f32 = ROW_X + ROW_W - 40.0;
+/// The room of the selected row's arrows, on either side of its value.
+const ARROW_W: f32 = 44.0;
+/// The widest a value is drawn; a wider one is drawn smaller.
+const VALUE_MOST: f32 = 340.0;
 /// A slider's track and its reset button.
-pub(super) const TRACK_START: f32 = 760.0;
-pub(super) const TRACK_END: f32 = 990.0;
-pub(super) const RESET_START: f32 = 1010.0;
-pub(super) const RESET_END: f32 = 1076.0;
-const CLOSE: Area = area(1190.0, 26.0, 34.0, 34.0);
-/// Where the wordmark starts: right of the Morelarpvnz logo in the header.
-const WORDMARK_X: f32 = 90.0;
+pub(super) const TRACK_START: f32 = 1080.0;
+pub(super) const TRACK_END: f32 = 1284.0;
+pub(super) const RESET_START: f32 = 1306.0;
+pub(super) const RESET_END: f32 = 1396.0;
+const CLOSE: Area = area(1386.0, 72.0, 44.0, 44.0);
+/// The selected row's when and status, under the rows.
+const DETAIL: Area = area(ROW_X, 834.0, ROW_W, 74.0);
+/// The categories: the shown one large, two before and two after it. Each
+/// place's distance from the shown one, its middle, type size and colour.
+const WHEEL: [(isize, f32, f32, Rgb); 5] = [
+    (-2, 258.0, 46.0, [128, 126, 134]),
+    (-1, 321.0, 58.0, [184, 183, 188]),
+    (0, 412.0, 104.0, neon::IVORY),
+    (1, 503.0, 58.0, [184, 183, 188]),
+    (2, 568.0, 46.0, [128, 126, 134]),
+];
+const WHEEL_W: f32 = 560.0;
+const HOT: Paint = Paint::Horizontal(neon::ACCENT, neon::ACTIVE);
 
 /// A badge's words and colour: how the row's change is applied.
 pub(super) type Badge = (&'static str, Rgb);
@@ -59,16 +73,14 @@ pub(super) struct View {
     pub pending: Option<String>,
     /// The categories: name and whether it is the shown one.
     pub categories: Vec<(&'static str, bool)>,
-    pub title: &'static str,
     pub about_title: &'static str,
     pub rows: Vec<RowView>,
     /// The first row shown, the selected one and how many there are.
     pub first: usize,
     pub selected: usize,
     pub total: usize,
-    /// The selected row's name, description, when it applies, and the
-    /// status or note.
-    pub name: String,
+    /// The selected row's description, when it applies, and the status or
+    /// note.
     pub about: String,
     pub effect: (String, Rgb),
     pub status: (String, Rgb),
@@ -93,214 +105,291 @@ pub(super) enum Hit {
     Row(usize, Spot),
 }
 
+/// What the mouse is tested against: the parts of the menu as last drawn.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Shape {
+    pub categories: usize,
+    /// The shown category.
+    pub category: usize,
+    pub rows: usize,
+    /// Which of the rows is the selected one.
+    pub chosen: usize,
+    /// Where its value starts, if arrows stand beside it.
+    pub value: Option<f32>,
+}
+
+pub(super) fn shape(v: &View) -> Shape {
+    let chosen = v.selected.saturating_sub(v.first);
+    let arrows = v.rows.get(chosen).filter(|r| r.arrows && r.slider.is_none());
+    Shape {
+        categories: v.categories.len(),
+        category: v.categories.iter().position(|c| c.1).unwrap_or(0),
+        rows: v.rows.len(),
+        chosen,
+        value: arrows.map(|r| WORDS_RIGHT - ARROW_W - value_width(r)),
+    }
+}
+
+fn value_width(r: &RowView) -> f32 {
+    text_width(&r.value, CHOSEN_VALUE, Weight::Display).min(VALUE_MOST)
+}
+
+/// The type of a row, of the selected one, and of its value.
+const PLAIN: f32 = 28.0;
+const CHOSEN_LABEL: f32 = 33.0;
+const CHOSEN_VALUE: f32 = 44.0;
+
 fn inside(a: Area, [x, y]: [f32; 2]) -> bool {
     x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h
 }
 
-fn category_area(i: usize) -> Area {
-    area(12.0, CATEGORY_AT + CATEGORY_PITCH * i as f32, SIDE - 24.0, 40.0)
+/// The category at a place `away` from the shown one of `count`; `None`
+/// where the wheel would show one twice.
+fn on_wheel(away: isize, category: usize, count: usize) -> Option<usize> {
+    let count = count as isize;
+    let twice = if away > 0 { 2 * away >= count + 1 } else { -2 * away >= count };
+    (count > 0 && !twice).then(|| (category as isize + away).rem_euclid(count) as usize)
 }
 
-fn row_area(slot: usize) -> Area {
-    area(ROW_X, ROW_AT + ROW_PITCH * slot as f32, ROW_W, ROW_H)
+fn row_area(slot: usize, chosen: usize) -> Area {
+    let taller = if slot > chosen { CHOSEN_H - ROW_H } else { 0.0 };
+    let h = if slot == chosen { CHOSEN_H } else { ROW_H };
+    area(ROW_X, ROW_AT + (ROW_H + ROW_GAP) * slot as f32 + taller, ROW_W, h)
 }
 
-/// The vertical middle of row `slot`.
-pub(super) fn row_middle(slot: usize) -> f32 {
-    row_area(slot).y + ROW_H / 2.0
+/// The vertical middle of row `slot`, with row `chosen` selected.
+pub(super) fn row_middle(slot: usize, chosen: usize) -> f32 {
+    let a = row_area(slot, chosen);
+    a.y + a.h / 2.0
 }
 
-pub(super) fn hit(point: [f32; 2], categories: usize, rows: usize) -> Option<Hit> {
+pub(super) fn hit(point: [f32; 2], shape: Shape) -> Option<Hit> {
     if inside(CLOSE, point) {
         return Some(Hit::Close);
     }
-    if let Some(i) = (0..categories).find(|&i| inside(category_area(i), point)) {
-        return Some(Hit::Category(i));
+    for (away, middle, size, _) in WHEEL {
+        if let Some(i) = on_wheel(away, shape.category, shape.categories)
+            && inside(area(LEFT - 16.0, middle - size / 2.0, WHEEL_W, size), point)
+        {
+            return Some(Hit::Category(i));
+        }
     }
-    let slot = (0..rows).find(|&i| inside(row_area(i), point))?;
+    let slot = (0..shape.rows).find(|&i| {
+        let a = row_area(i, shape.chosen);
+        inside(area(a.x, a.y - ROW_GAP / 2.0, a.w, a.h + ROW_GAP), point)
+    })?;
     let x = point[0];
-    let spot = if (ARROW_LEFT..ARROW_LEFT + ARROW_W).contains(&x) {
-        Spot::Previous
-    } else if (ARROW_RIGHT..ARROW_RIGHT + ARROW_W).contains(&x) {
-        Spot::Next
-    } else {
-        Spot::Body
+    let spot = match shape.value.filter(|_| slot == shape.chosen) {
+        Some(value) if (value - ARROW_W..value).contains(&x) => Spot::Previous,
+        Some(_) if (WORDS_RIGHT - ARROW_W..ROW_X + ROW_W).contains(&x) => Spot::Next,
+        _ => Spot::Body,
     };
     Some(Hit::Row(slot, spot))
 }
 
-fn wordmark(s: &mut Scene, subtitle: &str) {
-    s.logo(area(14.0, 12.0, 64.0, 64.0));
-    s.flow(WORDMARK_X, 34.0, Align::Left, 10.0, vec![
-        Part::Text { text: "MORELARPVNZ".into(), size: 30.0, weight: Weight::Display, colour: neon::IVORY, spacing: 3.0 },
-        Part::Text { text: "AMD".into(), size: 30.0, weight: Weight::Display, colour: neon::ACCENT, spacing: 3.0 },
-    ]);
-    s.text(WORDMARK_X + 2.0, 64.0, subtitle, 14.0, Weight::Semibold, neon::DIM, Align::Left);
-}
-
 fn header(s: &mut Scene, v: &View) {
-    s.rect(area(0.0, 0.0, WIDTH, HEADER), 0.0, Paint::Solid(neon::SIDE));
-    s.rect(area(0.0, HEADER - 1.0, WIDTH, 1.0), 0.0, Paint::Solid(neon::LINE));
-    s.rect(area(0.0, HEADER - 2.0, SIDE, 2.0), 0.0, Paint::Horizontal(neon::ACCENT, neon::ACTIVE));
-    wordmark(s, &v.subtitle);
+    s.logo(area(LEFT, 72.0, 44.0, 44.0));
+    s.text(LEFT + 62.0, 86.0, "MORELARPVNZ AMD", 34.0, Weight::Display, neon::IVORY, Align::Left);
+    s.text(LEFT + 62.0, 116.0, v.subtitle.as_str(), 16.0, Weight::Semibold, neon::DIM, Align::Left);
     let mut parts = Vec::new();
     for (i, (text, colour)) in v.chain.iter().enumerate() {
         if i > 0 {
-            parts.push(Part::Text { text: "\u{2192}".into(), size: 16.0, weight: Weight::Regular, colour: neon::DIM, spacing: 0.0 });
+            parts.push(part("\u{2192}", 19.0, Weight::Semibold, neon::DIM));
         }
-        parts.push(Part::Chip { text: text.clone(), size: 14.0, colour: *colour });
+        parts.push(part(text.as_str(), 19.0, Weight::Semibold, *colour));
     }
-    s.flow(1172.0, 30.0, Align::Right, 8.0, parts);
+    s.flow(CLOSE.x - 26.0, 86.0, Align::Right, 9.0, parts);
     if let Some(pending) = &v.pending {
-        s.flow(1172.0, 62.0, Align::Right, 0.0, vec![Part::Chip { text: pending.clone(), size: 13.0, colour: neon::AMBER }]);
+        s.text(CLOSE.x - 26.0, 116.0, pending.as_str(), 16.0, Weight::Semibold, neon::AMBER, Align::Right);
     }
-    s.rect(CLOSE, 4.0, Paint::Solid(neon::CARD));
-    s.border(CLOSE, 4.0, neon::LINE, 1.0);
-    s.text(CLOSE.x + CLOSE.w / 2.0, CLOSE.y + CLOSE.h / 2.0 - 2.0, "\u{00D7}", 24.0, Weight::Regular, neon::TEXT, Align::Center);
+    s.slab(CLOSE, Paint::Solid(neon::GROUND), 0.62);
+    s.text(CLOSE.x + CLOSE.w / 2.0, CLOSE.y + CLOSE.h / 2.0, "\u{00D7}", 30.0, Weight::Semibold, neon::IVORY, Align::Center);
 }
 
-fn sidebar(s: &mut Scene, v: &View) {
-    s.rect(area(0.0, HEADER, SIDE, HEIGHT - HEADER), 0.0, Paint::Solid(neon::SIDE));
-    s.rect(area(SIDE, HEADER, 1.0, HEIGHT - HEADER), 0.0, Paint::Solid(neon::LINE));
-    for (i, &(name, active)) in v.categories.iter().enumerate() {
-        let a = category_area(i);
-        if active {
-            s.rect(a, 4.0, Paint::Horizontal(neon::CARD_LIFT, neon::CARD));
-            s.rect(area(a.x, a.y, 3.0, a.h), 0.0, Paint::Vertical(neon::ACCENT, neon::ACTIVE));
+fn wheel(s: &mut Scene, v: &View) {
+    let shown = v.categories.iter().position(|c| c.1).unwrap_or(0);
+    for (away, middle, size, colour) in WHEEL {
+        if let Some(i) = on_wheel(away, shown, v.categories.len()) {
+            s.text_fit(LEFT, middle, v.categories[i].0.to_uppercase(), size, Weight::Display, colour, Align::Left, WHEEL_W - 20.0);
         }
-        let (weight, colour) = if active { (Weight::Bold, neon::IVORY) } else { (Weight::Regular, neon::TEXT) };
-        s.text_max(a.x + 18.0, a.y + a.h / 2.0, name, 17.0, weight, colour, a.w - 26.0);
     }
 }
 
-fn row(s: &mut Scene, slot: usize, r: &RowView, selected: bool) {
-    let a = row_area(slot);
+fn row(s: &mut Scene, slot: usize, chosen: usize, r: &RowView) {
+    let a = row_area(slot, chosen);
     let middle = a.y + a.h / 2.0;
+    let selected = slot == chosen;
     if selected {
-        s.rect(a, 4.0, Paint::Horizontal(neon::CARD_LIFT, neon::CARD));
-        s.border(a, 4.0, if r.editing { neon::ACCENT } else { neon::ACTIVE }, 0.8);
-        s.rect(area(a.x, a.y, 3.0, a.h), 0.0, Paint::Vertical(neon::ACCENT, neon::ACTIVE));
+        s.slab(a, HOT, 1.0);
     } else {
-        s.rect(a, 4.0, Paint::Solid(neon::CARD));
+        s.slab(a, Paint::Solid(neon::GROUND), 0.6);
     }
-    let (weight, colour) = if selected { (Weight::Bold, neon::IVORY) } else { (Weight::Semibold, neon::TEXT) };
-    s.text_max(a.x + 18.0, middle, r.label.as_str(), 17.0, weight, colour, ARROW_LEFT - a.x - 30.0);
-    let value_colour = if r.editing {
-        neon::ACCENT
-    } else if r.quiet {
-        neon::DIM
+    let value_left = if r.slider.is_some() { slider(s, middle, r) } else { value(s, middle, r, selected) };
+    // How the change is applied, where it is not at once.
+    let badge = r.badge.filter(|b| b.1 != neon::MINT);
+    let colour = |own: Rgb| if selected { neon::IVORY } else { own };
+    let badge_wide = badge.map_or(0.0, |(text, _)| text_width(text, 14.0, Weight::Semibold) + 14.0);
+    let room = value_left - 22.0 - WORDS_LEFT - badge_wide;
+    let (label, size, weight) = if selected {
+        (r.label.to_uppercase(), CHOSEN_LABEL, Weight::Display)
+    } else {
+        (r.label.clone(), PLAIN, Weight::Bold)
+    };
+    let wide = text_width(&label, size, weight).min(room);
+    s.text_fit(WORDS_LEFT, middle, label, size, weight, neon::IVORY, Align::Left, room);
+    if let Some((text, own)) = badge {
+        s.text(WORDS_LEFT + wide + 14.0, middle, text, 14.0, Weight::Semibold, colour(own), Align::Left);
+    }
+}
+
+/// Draws a row's value at its right; where it starts, arrow and all.
+fn value(s: &mut Scene, middle: f32, r: &RowView, selected: bool) -> f32 {
+    if !selected {
+        let colour = if r.quiet { neon::DIM } else { neon::IVORY };
+        let wide = text_width(&r.value, PLAIN, Weight::Bold).min(VALUE_MOST);
+        s.text_fit(WORDS_RIGHT, middle, r.value.as_str(), PLAIN, Weight::Bold, colour, Align::Right, VALUE_MOST);
+        return WORDS_RIGHT - wide;
+    }
+    let wide = value_width(r);
+    let right = if r.arrows { WORDS_RIGHT - ARROW_W } else { WORDS_RIGHT };
+    // The value being chosen stands on white.
+    let colour = if r.editing {
+        s.slab(area(right - wide - 14.0, middle - 28.0, wide + 28.0, 56.0), Paint::Solid(neon::IVORY), 1.0);
+        [214, 26, 98]
     } else {
         neon::IVORY
     };
-    if let Some(mark) = r.slider {
-        s.text(TRACK_START - 20.0, middle, r.value.as_str(), 17.0, Weight::Bold, value_colour, Align::Right);
-        let track = area(TRACK_START, middle - 3.0, TRACK_END - TRACK_START, 6.0);
-        s.rect(track, 3.0, Paint::Solid(neon::LINE));
-        let x = TRACK_START + (TRACK_END - TRACK_START) * mark.clamp(0.0, 1.0);
-        s.rect(area(track.x, track.y, x - track.x, track.h), 3.0, Paint::Horizontal(neon::ACTIVE, neon::ACCENT));
-        let knob = area(x - 8.0, middle - 8.0, 16.0, 16.0);
-        s.glow(knob, 8.0, 8.0, neon::ACCENT, 0.35);
-        s.rect(knob, 8.0, Paint::Solid(neon::IVORY));
-        let reset = area(RESET_START, middle - 13.0, RESET_END - RESET_START, 26.0);
-        s.border(reset, 13.0, neon::LINE, 1.0);
-        s.text(reset.x + reset.w / 2.0, middle, "Reset", 13.0, Weight::Semibold, neon::TEXT, Align::Center);
-    } else {
-        if r.arrows {
-            let arrow = if selected { neon::ACTIVE } else { neon::DIM };
-            for (x, glyph) in [(ARROW_LEFT, "\u{2039}"), (ARROW_RIGHT, "\u{203A}")] {
-                s.text(x + ARROW_W / 2.0, middle - 2.0, glyph, 26.0, Weight::Bold, arrow, Align::Center);
-            }
-        }
-        s.items.push(bogdy_gpu::overlay::scene::Item::Text {
-            x: VALUE,
-            y: middle,
-            text: r.value.clone(),
-            size: 16.0,
-            weight: Weight::Semibold,
-            colour: value_colour,
-            align: Align::Center,
-            max: ARROW_RIGHT - ARROW_LEFT - ARROW_W - 8.0,
-        });
+    s.text_fit(right, middle, r.value.as_str(), CHOSEN_VALUE, Weight::Display, colour, Align::Right, VALUE_MOST);
+    if !r.arrows {
+        return right - wide - 14.0;
     }
-    if let Some((text, colour)) = r.badge {
-        s.flow(a.x + a.w - 14.0, middle, Align::Right, 0.0, vec![Part::Chip { text: text.into(), size: 12.0, colour }]);
+    for (x, glyph) in [(right - wide - ARROW_W / 2.0 - 6.0, "\u{2039}"), (WORDS_RIGHT - ARROW_W / 2.0 + 10.0, "\u{203A}")] {
+        s.text(x, middle, glyph, 40.0, Weight::Display, neon::IVORY, Align::Center);
     }
+    right - wide - ARROW_W
 }
 
+/// Draws a slider row's value, track and reset; where they start.
+fn slider(s: &mut Scene, middle: f32, r: &RowView) -> f32 {
+    let mark = r.slider.unwrap_or(0.0).clamp(0.0, 1.0);
+    const MOST: f32 = 130.0;
+    let right = TRACK_START - 20.0;
+    s.text_fit(right, middle, r.value.as_str(), PLAIN, Weight::Display, neon::IVORY, Align::Right, MOST);
+    let long = TRACK_END - TRACK_START;
+    s.slab(area(TRACK_START, middle - 4.0, long, 8.0), Paint::Solid(neon::IVORY), 0.35);
+    s.slab(area(TRACK_START, middle - 4.0, (long * mark).max(1.0), 8.0), Paint::Solid(neon::IVORY), 1.0);
+    s.slab(area(TRACK_START + long * mark - 5.0, middle - 15.0, 10.0, 30.0), Paint::Solid(neon::IVORY), 1.0);
+    s.slab(area(RESET_START, middle - 16.0, RESET_END - RESET_START, 32.0), Paint::Solid(neon::GROUND), 0.62);
+    s.text_fit((RESET_START + RESET_END) / 2.0, middle, "Reset", 16.0, Weight::Semibold, neon::IVORY, Align::Center, 70.0);
+    right - text_width(&r.value, PLAIN, Weight::Display).min(MOST)
+}
+
+/// The selected row in words: what it does under the categories, when it
+/// applies and how it stands under the rows.
 fn detail(s: &mut Scene, v: &View) {
-    let a = area(ROW_X, 566.0, ROW_W, 172.0);
-    s.rect(a, 4.0, Paint::Vertical(neon::CARD, neon::GROUND_TOP));
-    s.border(a, 4.0, neon::LINE, 1.0);
-    s.rect(area(a.x + 18.0, a.y, 90.0, 2.0), 1.0, Paint::Horizontal(neon::ACCENT, neon::ACTIVE));
-    s.text_max(a.x + 18.0, a.y + 22.0, v.name.as_str(), 17.0, Weight::Bold, neon::ACCENT, a.w - 36.0);
-    s.items.push(bogdy_gpu::overlay::scene::Item::Paragraph {
-        x: a.x + 18.0,
-        y: a.y + 49.0,
-        width: a.w - 36.0,
-        pitch: 22.0,
-        lines: 3,
+    s.slab(area(LEFT + 1.0, 700.0, 120.0, 8.0), HOT, 1.0);
+    s.items.push(Item::Paragraph {
+        x: LEFT,
+        y: 742.0,
+        width: 500.0,
+        pitch: 26.0,
+        lines: 9,
         text: v.about.clone(),
-        size: 15.0,
-        colour: neon::TEXT,
+        size: 19.0,
+        colour: neon::IVORY,
     });
-    s.text_max(a.x + 18.0, a.y + 126.0, v.effect.0.as_str(), 14.0, Weight::Semibold, v.effect.1, a.w - 36.0);
-    s.text_max(a.x + 18.0, a.y + 151.0, v.status.0.as_str(), 14.0, Weight::Regular, v.status.1, a.w - 36.0);
+    s.slab(DETAIL, Paint::Solid(neon::GROUND), 0.6);
+    let room = WORDS_RIGHT - WORDS_LEFT;
+    for (y, (text, colour)) in [(DETAIL.y + 24.0, &v.effect), (DETAIL.y + 51.0, &v.status)] {
+        s.text_max(WORDS_LEFT, y, text.as_str(), 17.0, Weight::Semibold, *colour, room);
+    }
 }
 
 fn footer(s: &mut Scene, v: &View) {
     let mut parts = Vec::new();
-    for &(key, what) in &v.hints {
-        parts.push(Part::Chip { text: key.into(), size: 12.0, colour: neon::STEEL });
-        parts.push(Part::Text { text: what.into(), size: 14.0, weight: Weight::Regular, colour: neon::DIM, spacing: 0.0 });
-        parts.push(Part::Gap(10.0));
+    for (i, &(key, what)) in v.hints.iter().enumerate() {
+        let key = if i > 0 { format!("     {key}") } else { key.to_owned() };
+        parts.push(part(key, 18.0, Weight::Semibold, neon::IVORY));
+        parts.push(part(what, 18.0, Weight::Semibold, neon::DIM));
     }
-    s.flow(ROW_X, 772.0, Align::Left, 8.0, parts);
+    s.flow(LEFT, 1008.0, Align::Left, 8.0, parts);
 }
 
 pub(super) fn draw(v: &View) -> Scene {
     let mut s = Scene::new(WIDTH, HEIGHT);
-    s.rect(area(0.0, 0.0, WIDTH, HEIGHT), 0.0, Paint::Vertical(neon::GROUND_TOP, neon::GROUND));
+    s.backdrop = true;
     header(&mut s, v);
-    sidebar(&mut s, v);
-    s.flow(ROW_X + 4.0, 114.0, Align::Left, 14.0, vec![
-        Part::Text { text: v.title.to_uppercase(), size: 22.0, weight: Weight::Display, colour: neon::IVORY, spacing: 2.0 },
-        Part::Text { text: v.about_title.into(), size: 14.0, weight: Weight::Regular, colour: neon::DIM, spacing: 0.0 },
-    ]);
+    wheel(&mut s, v);
+    let above = ROW_AT - 28.0;
+    s.text_max(WORDS_LEFT - 12.0, above, v.about_title, 18.0, Weight::Semibold, neon::TEXT, 580.0);
     if v.total > 0 {
-        s.text(ROW_X + ROW_W - 4.0, 114.0, format!("{} / {}", v.selected + 1, v.total), 14.0, Weight::Semibold, neon::DIM, Align::Right);
+        let count = format!("{} / {}", v.selected + 1, v.total);
+        s.text(WORDS_RIGHT + 12.0, above, count, 18.0, Weight::Semibold, neon::TEXT, Align::Right);
     }
+    let chosen = v.selected.saturating_sub(v.first);
     for (slot, r) in v.rows.iter().enumerate() {
-        row(&mut s, slot, r, v.first + slot == v.selected);
+        row(&mut s, slot, chosen, r);
     }
     if v.total > VISIBLE {
-        let track = area(1224.0, ROW_AT, 4.0, ROW_PITCH * VISIBLE as f32 - 4.0);
-        s.rect(track, 2.0, Paint::Solid(neon::LINE));
-        let part = VISIBLE as f32 / v.total as f32;
-        let at = v.first as f32 / v.total as f32;
-        s.rect(area(track.x, track.y + track.h * at, track.w, track.h * part), 2.0, Paint::Vertical(neon::ACTIVE, neon::STEEL_DEEP));
+        let last = row_area(VISIBLE - 1, 0);
+        let track = area(ROW_X + ROW_W + 20.0, ROW_AT, 4.0, last.y + last.h - ROW_AT);
+        s.rect(track, Paint::Solid(neon::IVORY), 0.25);
+        let (part, at) = (VISIBLE as f32 / v.total as f32, v.first as f32 / v.total as f32);
+        s.rect(area(track.x, track.y + track.h * at, track.w, track.h * part), Paint::Vertical(neon::ACCENT, neon::ACTIVE), 1.0);
     }
     detail(&mut s, v);
     footer(&mut s, v);
-    s.border(area(0.0, 0.0, WIDTH, HEIGHT), 0.0, neon::LINE, 1.0);
     s
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bogdy_gpu::overlay::scene::Item;
 
     #[test]
-    fn the_header_logo_sits_left_of_the_wordmark_and_inside_the_header() {
-        let mut s = Scene::new(WIDTH, HEIGHT);
-        wordmark(&mut s, "subtitle");
-        let logo = s.items.iter().find_map(|i| match i {
-            Item::Logo { area, .. } => Some(*area),
-            _ => None,
-        });
-        let logo = logo.expect("the header draws the logo");
-        assert!(logo.x >= 0.0 && logo.y >= 0.0 && logo.y + logo.h <= HEADER);
-        assert!(logo.x + logo.w < WORDMARK_X, "the logo does not cover the wordmark");
-        assert!(s.texts().contains("MORELARPVNZ") && s.texts().contains("subtitle"));
+    fn the_wheel_shows_no_category_twice() {
+        for count in 1..=10 {
+            for shown in 0..count {
+                let mut seen: Vec<usize> = WHEEL.iter().filter_map(|w| on_wheel(w.0, shown, count)).collect();
+                assert!(seen.contains(&shown));
+                assert_eq!(seen.len(), count.min(5), "{count}");
+                seen.sort_unstable();
+                seen.dedup();
+                assert_eq!(seen.len(), count.min(5), "{count}");
+            }
+        }
+    }
+
+    /// Selecting the row under the mouse makes it taller: the mouse must
+    /// still be on it, or the selection would jump back and forth.
+    #[test]
+    fn a_row_keeps_the_mouse_when_it_is_selected() {
+        let shape = |chosen| Shape { categories: 10, rows: VISIBLE, chosen, ..Shape::default() };
+        for before in 0..VISIBLE {
+            for tenth in 0..7000 {
+                let point = [900.0, ROW_AT + tenth as f32 / 10.0];
+                if let Some(Hit::Row(slot, _)) = hit(point, shape(before)) {
+                    assert_eq!(hit(point, shape(slot)), Some(Hit::Row(slot, Spot::Body)), "{before} {point:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_overlaps_and_all_is_inside() {
+        for chosen in 0..VISIBLE {
+            for slot in 1..VISIBLE {
+                let (above, below) = (row_area(slot - 1, chosen), row_area(slot, chosen));
+                assert_eq!(above.y + above.h + ROW_GAP, below.y);
+            }
+            let last = row_area(VISIBLE - 1, chosen);
+            assert!(last.y + last.h < DETAIL.y);
+        }
+        assert!(DETAIL.y + DETAIL.h < HEIGHT);
+        assert!(ROW_X + ROW_W + bogdy_gpu::overlay::scene::LEAN * CHOSEN_H < WIDTH);
+        for pair in WHEEL.windows(2) {
+            // (Capitals are 0.7 of their size.)
+            assert!(pair[0].1 + pair[0].2 * 0.35 < pair[1].1 - pair[1].2 * 0.35);
+        }
     }
 }
