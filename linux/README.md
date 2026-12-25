@@ -3,16 +3,17 @@
 **Not tested on Linux.** These scripts were written and checked on Windows. They follow how upstream
 vodka runs under Proton, and set the same `BOGDY_` environment as the Windows start scripts. Nobody has yet
 confirmed that the game starts or renders this way with this program. Reports with logs are welcome.
+They are also behind the Windows scripts today: some defaults set there are missing here, and
+`scripts/CHECK_LINUX_PARITY.ps1` lists them.
 
 The Windows program runs under Proton; Direct3D 12 is translated to Vulkan by vkd3d-proton. There is no
-published Linux launcher (no binary is released). The launcher's source has an experimental Linux build,
-described in `launcher/linux/README.md` of the source tree; you would have to compile it yourself, and it
-only starts this package's `linux/play.sh`. Without it, you start the game from a terminal. The F10 menu in the game holds the picture options.
+published Linux launcher (no binary is released). The launcher is not part of
+this repository: you start the game from a terminal. The F10 menu in the game holds the picture options.
 
 ## What you need
 
 - x86-64 processor with AVX2, and a recent Mesa (RADV) for a Radeon card. `vulkaninfo --summary` must list
-  your real GPU. VIctory Bogdy is AMD only (see below).
+  your real GPU. Morelarpvnz-AMD is AMD only (see below).
 - umu-launcher (`umu-run`; install it from your distribution's package manager), and GE-Proton 11-16 or
   newer (unpack it into `~/.local/share/Steam/compatibilitytools.d`), or an official Proton from Steam
   (Proton Experimental, or Proton 10 or newer). `PROTONPATH` picks one.
@@ -105,8 +106,7 @@ arguments (set the variable by hand).
 There is **no native Linux build of the engine**. `morelarpvnz-amd.exe` is a Windows program (target
 `x86_64-pc-windows-msvc`, Win32 and Direct3D 12 hooks, `windows` crates). On Linux the same `.exe` of the
 Windows release runs under Proton, with Direct3D 12 translated to Vulkan by vkd3d-proton. What is Linux-native
-is only this folder (`play.sh`, `setup.sh`, `common.sh`, `env_amd.sh`) and, optionally, the launcher (see its
-own `launcher/linux/README.md`).
+is only this folder (`play.sh`, `setup.sh`, `common.sh`, `env_amd.sh`).
 
 Consequences, with exact steps:
 

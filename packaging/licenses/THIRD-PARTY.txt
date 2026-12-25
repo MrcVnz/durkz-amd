@@ -30,4 +30,4 @@ Bogdy Menu (MIT) - mods\BogdyMenu.asi and mods\BogdyMenu\ when this package hold
   Licence: BogdyMenu-LICENSE.txt; its own third-party notes, when shipped, are in this folder beside it.
 
 All trademarks belong to their owners. Morelarpvnz-AMD is not affiliated with or endorsed by any game
-publisher, AMD, Intel or Microsoft. No game code, data or assets are included.
+publisher, AMD, Intel or Microsoft. The game itself is not included; see "Legal" in README.md.

@@ -4,7 +4,7 @@ The package contains the Morelarpvnz-AMD runner, its scripts, shader replacement
 
 1. Extract the complete package to its own folder, for example `C:\Morelarpvnz-AMD`.
 2. Run `PLAY.cmd`. On first launch, select the folder containing `game_scarlett_master.exe`; the path is stored in `game-folder.txt` beside the runner.
-3. Run `PREPARAR.cmd` to prepare shader and pipeline caches before launching the game.
+3. Optional: run `PREPARAR.cmd` to prepare the shader and pipeline caches of earlier starts without opening the game.
 
 Morelarpvnz-AMD stores data and settings under `%LOCALAPPDATA%\MorelarpvnzAMD\data`, its cache under `%LOCALAPPDATA%\MorelarpvnzAMD\bogdy-cache`, and logs under `%LOCALAPPDATA%\MorelarpvnzAMD\amd-preload-v1\logs`.
 

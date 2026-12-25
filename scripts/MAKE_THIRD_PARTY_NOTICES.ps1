@@ -185,7 +185,7 @@ foreach ($other in @($needStandard | Where-Object { $_ -ne 'MIT' })) { Add-Line 
 if (!$needStandard.Count) { Add-Line 'None needed: every crate above carries its own licence text.' }
 Add-Line ''
 Add-Line 'All trademarks belong to their owners. Morelarpvnz-AMD is not affiliated with or endorsed by any game publisher,'
-Add-Line 'AMD, Intel, Microsoft or NVIDIA. No game code, data or assets are included.'
+Add-Line 'AMD, Intel, Microsoft or NVIDIA. What was made by studying the game is said under "Legal" in README.md.'
 
 $text = $sb.ToString().Replace("`n", "`r`n")
 [IO.File]::WriteAllText($OutFile, $text, [Text.UTF8Encoding]::new($false))

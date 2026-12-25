@@ -8,6 +8,8 @@ It is not a port made from the game's source and not a recompilation: the game's
 
 ## Status
 
+Version 1.0. Changes are in [CHANGELOG.md](CHANGELOG.md).
+
 | Feature | Status | Notes |
 |---|---|---|
 | Starting and playing on an RX 9070 | Working | The only card this fork has been tested on |
@@ -28,6 +30,8 @@ It is not a port made from the game's source and not a recompilation: the game's
 ## What is different from VIctory Bogdy
 
 - **4x frame generation**: on cards with FSR 4 frame generation, all three generated pictures come from it. Upstream warps the pictures it has to make the 1/4 and 3/4 ones. What leaves the screen at speed is drawn whole by following the camera.
+- **4K output**: the game lays its interface into the picture there. It is taken off before frames are generated and laid back over them, so it does not smear and 4x stays with FSR.
+- **Frames made at the window's size**: with 4K output on a 1080p screen, generated frames are made at 1080p instead of being shrunk afterwards.
 - **Anti-Lag 2 with FSR 2x**: where AMD's frame generation swap chain is in use, the driver is told which pictures are generated, so both can stay on. It is still paused with the Experimental generator.
 - **Base frame rate cap with frame generation**: the base is held so that the shown pictures stay inside the display's refresh rate.
 - **Fewer stalls**: upload memory comes in 32 MiB heaps made ahead of time, and a frame no longer waits for one to be made.
@@ -143,6 +147,8 @@ pwsh scripts\CHECK_SWITCHES.ps1
 pwsh scripts\CHECK_LINUX_PARITY.ps1
 pwsh scripts\CHECK_OPEN_SOURCE.ps1
 ```
+
+`CHECK_LINUX_PARITY.ps1` fails today, because the Linux start scripts are behind the Windows ones, and so does `CHECK_SWITCHES.ps1`, which runs it. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Legal
 

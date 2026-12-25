@@ -2073,4 +2073,4 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR TH
 SOFTWARE.
 
 All trademarks belong to their owners. Morelarpvnz-AMD is not affiliated with or endorsed by any game publisher,
-AMD, Intel, Microsoft or NVIDIA. No game code, data or assets are included.
+AMD, Intel, Microsoft or NVIDIA. What was made by studying the game is said under "Legal" in README.md.

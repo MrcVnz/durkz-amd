@@ -1,5 +1,25 @@
 # NOTICE
 
+Morelarpvnz-AMD is a modified version of VIctory Bogdy V3.1.0 (GPL-3.0),
+git.victorybogdy.com/victory-bogdy/victory-bogdy. It is not VIctory Bogdy and its authors do not support it.
+Changed since 2026-12-21, by the Morelarpvnz-AMD authors:
+
+- frame generation, frame pacing and Anti-Lag 2 (`crates/bogdy-gpu`)
+- card and PC memory, pipeline making and ray tracing guards (`crates/bogdy-gpu`)
+- the F9 and F10 panels, their fonts, name, logo and colours, and the Portuguese texts (`crates/bogdy-gpu/src/overlay`,
+  `crates/bogdy-hle/src/settings`, `locales`). The frame generator called "Bogdy (experimental)" upstream is shown as
+  "Experimental".
+- the start, build and package scripts, with folders of their own (`scripts`, `packaging`, `linux`, `apps/bogdy`)
+
+Each change is in the Git history, and in short in `CHANGELOG.md`.
+
+The F9 and F10 panels use the fonts Barlow and Barlow Condensed, unmodified, under the SIL Open Font License 1.1: see
+`packaging/licenses/Barlow-OFL.txt`.
+
+The rest of this file is VIctory Bogdy's own notice, kept as it came. "Our" and "own code" in it mean its authors'.
+
+## VIctory Bogdy
+
 VIctory Bogdy is a modified version of the following GPL-3.0 programs:
 
 - VODKA v0.7.3 (commit 8ae22b02; ported by feature into V2.4, see below; base v0.7.1, commit 0585b40, merged
@@ -300,9 +320,6 @@ and listed in licenses\THIRD-PARTY.txt. The Visual C++ runtime is not included (
 - `crates/bogdy-ultrawide/CREDITS.txt`: VODKA's ultrawide support (launcher: Graphics > Ultrawide, or BOGDY_ULTRAWIDE=1)
 - `shaders/replace/0aa7934094794dbf.compute.hlsl`: Adapted from iws322112, LarpCity #183 via lucasreis1, bogdy-rdna #51.
 - `shaders/replace-amd/0aa7934094794dbf.compute.hlsl`: the same program, copied for the AMD set (V2.5; used only under Wine).
-
-Morelarpvnz-AMD is a modified version of VIctory Bogdy (GPL-3.0). From 2026-12-24 its F9 and F10 panels have their own name,
-logo and colours, and the frame generator called "Bogdy (experimental)" upstream is shown as "Experimental".
 
 ## Trademarks and the game
 

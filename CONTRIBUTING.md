@@ -1,57 +1,50 @@
-# Contribuir / Contributing
+# Contributing
 
-**Español** · [English](#english)
+Thanks for helping. This repository is Morelarpvnz-AMD, a fork of [VIctory Bogdy](https://git.victorybogdy.com/victory-bogdy/victory-bogdy). Issues and pull requests about this runner go in this repository, in the Issues and Pull requests tabs. A problem that also happens in VIctory Bogdy itself is best reported there, and a link here helps.
 
-Gracias por querer ayudar. El repositorio oficial es <https://git.victorybogdy.com/victory-bogdy/victory-bogdy>:
-las incidencias y los PR van allí. Licencia GPL-3.0-only: al enviar un cambio aceptas que se publique bajo ella.
+The license is GPL-3.0-only. By sending a change you agree that it is published under it.
 
-## Antes de empezar
+## Reporting a problem
 
-- Solo AMD Radeon. Un cambio para otra marca no se acepta aquí.
-- No subas ficheros del juego, volcados, capturas de contenido del juego, copias de seguridad, claves ni
-  DLL/EXE (el `.gitignore` los excluye; no lo evites).
-- Si tomas código de otro proyecto, comprueba su licencia. De proyectos GPL-3.0 (vodka, vodka-rdna, larp, larp-amd) se
-  puede adaptar el código **acreditando** al autor en `NOTICE.md` (qué fichero, de dónde, commit o PR). Del código
-  GPL-2.0 solo se toman ideas, nunca código. Xenia (BSD-3) se puede usar acreditando.
-- Cada cambio de comportamiento lleva un interruptor `BOGDY_*`, una prueba y una línea de log que lo haga visible.
-  Nunca se baja la calidad de las texturas.
+Open an issue with:
 
-## Cómo
+- what happened, and what was on the screen at that moment, with the time
+- the log of that run, from `%LOCALAPPDATA%\MorelarpvnzAMD\amd-preload-v1\logs`
+- your card, driver version, CPU, RAM and Windows version
+- resolution, upscaler mode and frame generation mode
 
-1. Una rama por tema desde `main` (`feat/...`, `fix/...`, `docs/...`).
-2. Commits tipo Conventional Commits (`fix(gpu): ...`). Tu correo no tiene por qué ser real: usa uno `noreply`.
-3. Compila y prueba (ver el README): `cargo test --workspace` en verde, más las comprobaciones
-   `scripts\CHECK_SWITCHES.ps1`, `scripts\CHECK_LINUX_PARITY.ps1` y `scripts\CHECK_OPEN_SOURCE.ps1`.
-4. **Windows y Linux a la vez**: si tocas `scripts\ENV_AMD.ps1`, `PLAY_AMD.ps1` o `PREPARE_AMD.ps1`, porta el cambio a
-   `linux/env_amd.sh` / `linux/play.sh` y ejecuta `CHECK_LINUX_PARITY.ps1 -Update`. La tabla de `linux/README.md`
-   dice qué fichero tocar para cada tipo de interruptor.
-5. Un interruptor nuevo para el motor: añade su uso en Rust y ejecuta `scripts\CHECK_SWITCHES.ps1 -Update`.
-6. PR pequeños (idealmente menos de 200 líneas), con qué cambia, por qué y cómo se probó. Incluye logs si es un fallo.
+Read the log before attaching it: it has folder paths, which can include your Windows user name.
 
-## Seguridad
+## Before you start
 
-Para un fallo de seguridad no abras una incidencia pública: avisa en privado a quien mantiene el repositorio.
+- AMD Radeon only. Changes for other makers are not accepted here.
+- Never commit game files, dumps, captures of the game, backups, keys, or DLL and EXE files. `.gitignore` excludes them; do not work around it.
+- Check the license of any code you take from another project:
+  - GPL-3.0 (VIctory Bogdy, vodka, vodka-rdna, larp, larp-amd): may be adapted, with credit in `NOTICE.md` naming the file, the source, and the commit or PR.
+  - GPL-2.0: ideas only, never code.
+  - Xenia (BSD-3): may be used, with credit.
+- A change of behaviour comes with a `BOGDY_*` switch, a test, and a log line that makes it visible.
+- Texture quality is never lowered to gain speed.
 
----
+## Making a change
 
-## English
+1. One branch per topic, from `main`.
+2. Write commits as `feat: ...`, `fix: ...` or `chore: ...`. Your email does not have to be real: a `noreply` one is fine.
+3. Build as the [README](README.md#build-on-windows) says. The scripts need PowerShell 7 (`pwsh`).
+4. Run the tests and the source check. Both must pass:
 
-Thanks for helping. The official repository is <https://git.victorybogdy.com/victory-bogdy/victory-bogdy>: issues and
-pull requests go there. Licence GPL-3.0-only: by sending a change you agree it is published under it.
+   ```powershell
+   cargo test --target x86_64-pc-windows-msvc --workspace
+   pwsh scripts\CHECK_OPEN_SOURCE.ps1
+   ```
 
-**Before you start.** AMD Radeon only; changes for other makers are not accepted here. Never commit game files, dumps,
-game captures, backups, keys or DLL/EXE files (`.gitignore` excludes them; do not work around it). If you take code from
-another project, check its licence: code from GPL-3.0 projects (vodka, vodka-rdna, larp, larp-amd) may be adapted
-**with credit** in `NOTICE.md` (file, source, commit or PR); from GPL-2.0 projects take ideas only, never code; Xenia
-(BSD-3) may be used with credit. A change of behaviour comes with a `BOGDY_*` switch, a test and a log line that makes it
-visible. Texture quality is never lowered.
+5. For a new `BOGDY_*` switch, use it in Rust, add its row to `scripts\v26-vendor-table.txt`, then run `pwsh scripts\CHECK_SWITCHES.ps1 -Update`.
+6. Keep pull requests small. Say what changes, why, and how it was tested: on which card, and in the game or only in tests.
 
-**How.** One branch per topic from `main`. Conventional Commits. Your email need not be real: use a `noreply` one.
-Build and test (see the README): `cargo test --workspace` green, plus `scripts\CHECK_SWITCHES.ps1`,
-`scripts\CHECK_LINUX_PARITY.ps1` and `scripts\CHECK_OPEN_SOURCE.ps1`. **Windows and Linux together**: if you change
-`scripts\ENV_AMD.ps1`, `PLAY_AMD.ps1` or `PREPARE_AMD.ps1`, port the change to `linux/env_amd.sh` / `linux/play.sh` and run
-`CHECK_LINUX_PARITY.ps1 -Update`; the table in `linux/README.md` says which file to touch for each kind of switch. For a
-new engine switch, use it in Rust and run `scripts\CHECK_SWITCHES.ps1 -Update`. Keep PRs small (ideally under 200 lines),
-say what changes, why and how it was tested; add logs for a bug.
+### Linux
 
-**Security.** Do not open a public issue for a vulnerability: tell the maintainers privately.
+The Linux start scripts are behind the Windows ones, so `CHECK_LINUX_PARITY.ps1` fails on `main` today, and so does `CHECK_SWITCHES.ps1`, which runs it. A failure that is already on `main` does not block a pull request. If you change `ENV_AMD.ps1`, `PLAY_AMD.ps1` or `PREPARE_AMD.ps1`, porting that change to `linux/` is welcome but not required. `linux/README.md` says which file to touch.
+
+## Security
+
+Do not put the details of a vulnerability in a public issue. Open one that only asks for a private contact.

@@ -1,10 +1,51 @@
 # Changelog
 
-All notable changes to VIctory Bogdy. Credits for the programs this one is based on, and for every piece of
-ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
-repository's Git history.
+Morelarpvnz-AMD has versions of its own, starting at 1.0. It is a fork of VIctory Bogdy 3.1.0, whose own changelog is
+kept below. Credits for the programs this one is based on, and for every piece of ported code, are in
+[NOTICE.md](NOTICE.md).
 
-## [Unreleased]
+## Morelarpvnz-AMD [1.0] - 2026-12-25
+
+Everything since the fork. Tested on one PC: RX 9070, Ryzen 7 5700X, 16 GB of RAM.
+
+### Frame generation
+
+- 4x: on cards with FSR 4 frame generation, all three generated pictures come from it. Things leaving the screen at
+  speed are drawn whole.
+- 4K output: the interface is taken off the picture before frames are generated and laid back over them, so 4x is made
+  by FSR there too.
+- Frames are generated at the window's size when it is smaller than the game's picture (BOGDY_FG_AT_WINDOW, on).
+- The base frame rate is held so that the shown pictures stay inside the display's refresh rate (BOGDY_FG_BASE_CAP).
+- Anti-Lag 2 works together with FSR 2x where AMD's frame generation swap chain is in use (BOGDY_ANTILAG_WITH_FG).
+
+### Memory and stutter
+
+- Upload memory comes in 32 MiB heaps made ahead of time, and a frame does not wait for one.
+- Empty upload memory goes back to the PC after 20 s, or 4 s when RAM is short.
+- Cold parts of AMD's shader cache are taken out of the working set.
+
+### Stability
+
+- Ray tracing hits are guarded and structures in use stay mapped, against GPU hangs.
+
+### Interface
+
+- F9 and F10 redrawn from zero. Portuguese added; English is the default language.
+- The F10 menu is drawn off the present thread.
+
+### Setup
+
+- The first start fetches missing runtime libraries and PowerShell 7, checked by SHA-256.
+- Cache, settings, saves and logs in a folder of their own, `%LOCALAPPDATA%\MorelarpvnzAMD`.
+
+### Known
+
+- Stutter is not gone.
+- The Linux start scripts are behind the Windows ones.
+
+---
+
+# VIctory Bogdy
 
 ## [3.1.0] - 2026-12-21
 
